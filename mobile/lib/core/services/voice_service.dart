@@ -153,11 +153,6 @@ class VoiceService {
   }) async {
     try {
       final voiceName = voiceStyle == 'male' ? 'Charon' : 'Aoede';
-      final prompt = lang == AppLang.uz
-          ? 'Read the following Uzbek text clearly, warmly, and with natural standard Uzbek pronunciation:\n$text'
-          : lang == AppLang.ru
-              ? 'Прочитай естественно на русском языке:\n$text'
-              : 'Read clearly and naturally in English:\n$text';
 
       final uri = Uri.parse(
         'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=$apiKey',
@@ -171,7 +166,7 @@ class VoiceService {
                 {
                   'role': 'user',
                   'parts': [
-                    {'text': prompt}
+                    {'text': text}
                   ],
                 }
               ],
@@ -275,7 +270,9 @@ class VoiceService {
       if (cloudAudio != null) {
         try {
           final wavBytes = _ensureWavIfPcm(base64Decode(cloudAudio.base64Audio), cloudAudio.mimeType);
-          _player.onPlayerComplete.first.then((_) {
+          final sub = _player.onPlayerComplete.listen((_) {});
+          sub.onData((_) {
+            sub.cancel();
             _isSpeaking = false;
             onComplete();
           });

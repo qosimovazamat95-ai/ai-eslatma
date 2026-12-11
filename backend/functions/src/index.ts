@@ -143,7 +143,6 @@ export const synthesizeSpeech = onCall(
       throw new HttpsError("unauthenticated", "Authentication required.");
     }
     const text = String(req.data?.text || "").trim();
-    const lang = (req.data?.lang || "uz") as AppLang;
     const voiceName = String(req.data?.voiceName || "Aoede");
     if (!text) throw new HttpsError("invalid-argument", "Text is required.");
 
@@ -152,16 +151,9 @@ export const synthesizeSpeech = onCall(
 
     try {
       const ai = new GoogleGenAI({ apiKey: key });
-      const prompt =
-        lang === "uz"
-          ? `Read the following Uzbek text clearly and naturally with standard Uzbek pronunciation:\n${text}`
-          : lang === "ru"
-            ? `Прочитай естественно на русском языке:\n${text}`
-            : `Read clearly and naturally in English:\n${text}`;
-
       const resp = await ai.models.generateContent({
         model: "gemini-2.5-flash-preview-tts",
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        contents: [{ role: "user", parts: [{ text }] }],
         config: {
           responseModalities: ["AUDIO"],
           speechConfig: {
