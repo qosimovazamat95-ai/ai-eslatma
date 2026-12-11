@@ -1,0 +1,24 @@
+# Node / Firebase
+backend/functions/node_modules/
+backend/functions/dist/
+backend/.firebase/
+*.log
+.env
+.env.*
+
+# Flutter / Dart
+mobile/.dart_tool/
+mobile/.flutter-plugins
+mobile/.flutter-plugins-dependencies
+mobile/.packages
+mobile/build/
+mobile/ios/Pods/
+mobile/ios/.symlinks/
+mobile/ios/Flutter/Flutter.framework
+mobile/ios/Flutter/Flutter.podspec
+mobile/android/.gradle/
+mobile/android/local.properties
+mobile/android/captures/
+*.iml
+.idea/
+.DS_Store

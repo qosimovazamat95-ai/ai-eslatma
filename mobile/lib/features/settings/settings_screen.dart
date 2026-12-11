@@ -1,0 +1,213 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../core/models/app_models.dart';
+import '../../core/theme/app_theme.dart';
+import '../../state/app_controller.dart';
+
+class SettingsScreen extends ConsumerWidget {
+  const SettingsScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final st = ref.watch(appControllerProvider);
+    final ctrl = ref.read(appControllerProvider.notifier);
+    final set = st.settings;
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 30),
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Til va Ko‘rinish', style: Theme.of(context).textTheme.titleSmall),
+                const SizedBox(height: 10),
+                SegmentedButton<AppLang>(
+                  segments: const [
+                    ButtonSegment(value: AppLang.uz, label: Text("O'zbek")),
+                    ButtonSegment(value: AppLang.ru, label: Text('Русский')),
+                    ButtonSegment(value: AppLang.en, label: Text('English')),
+                  ],
+                  selected: {set.primaryLang},
+                  onSelectionChanged: (v) => ctrl.updateSettings(set.copyWith(primaryLang: v.first)),
+                ),
+                const SizedBox(height: 10),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Tungi rejim (Dark Mode)'),
+                  value: set.darkMode,
+                  onChanged: (v) => ctrl.updateSettings(set.copyWith(darkMode: v)),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Ovoz va AI Suhbat', style: Theme.of(context).textTheme.titleSmall),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  value: set.voiceStyle,
+                  decoration: const InputDecoration(labelText: 'Ovoz turi'),
+                  items: const [
+                    DropdownMenuItem(value: 'female', child: Text('Ayol ovozi (Aoede / Madina)')),
+                    DropdownMenuItem(value: 'male', child: Text('Erkak ovozi (Charon / Sardor)')),
+                  ],
+                  onChanged: (v) => ctrl.updateSettings(set.copyWith(voiceStyle: v ?? 'female')),
+                ),
+                const SizedBox(height: 10),
+                Text('Gapirish tezligi: ${set.voiceSpeed.toStringAsFixed(2)}x'),
+                Slider(
+                  value: set.voiceSpeed,
+                  min: 0.75,
+                  max: 1.4,
+                  divisions: 13,
+                  onChanged: (v) => ctrl.updateSettings(set.copyWith(voiceSpeed: v)),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Online neyron ovoz (Gibrid TTS)'),
+                  subtitle: const Text('Online paytda server ovozi, offline paytda telefon ovozi'),
+                  value: set.preferNeuralVoice,
+                  onChanged: (v) => ctrl.updateSettings(set.copyWith(preferNeuralVoice: v)),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Uzluksiz suhbat (Auto-listen)'),
+                  value: set.continuousListening,
+                  onChanged: (v) => ctrl.updateSettings(set.copyWith(continuousListening: v)),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Kunlik Ertalabki Xulosa (Daily Briefing)', style: Theme.of(context).textTheme.titleSmall),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Briefing vaqti'),
+                  subtitle: Text('${set.briefingHour.toString().padLeft(2, '0')}:${set.briefingMinute.toString().padLeft(2, '0')} (${set.timezone})'),
+                  trailing: OutlinedButton(
+                    onPressed: () async {
+                      final picked = await showTimePicker(
+                        context: context,
+                        initialTime: TimeOfDay(hour: set.briefingHour, minute: set.briefingMinute),
+                      );
+                      if (picked != null) {
+                        await ctrl.updateSettings(set.copyWith(briefingHour: picked.hour, briefingMinute: picked.minute));
+                      }
+                    },
+                    child: const Text('O‘zgartirish'),
+                  ),
+                ),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.tonalIcon(
+                    icon: const Icon(Icons.wb_sunny_rounded),
+                    label: const Text('Bugungi xulosani eshitish'),
+                    onPressed: () {
+                      final text = ctrl.buildLocalDailyBriefing();
+                      ctrl.speakText(text, set.primaryLang);
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Hisob, Bulut (Firebase) va Xavfsizlik', style: Theme.of(context).textTheme.titleSmall),
+                const SizedBox(height: 6),
+                Text(
+                  st.cloudConnected
+                      ? 'Firebase ulangan • UID: ${ctrl.firebase.uid ?? '-'} (${ctrl.firebase.isAnonymous ? 'Guest' : ctrl.firebase.userEmail})'
+                      : 'Lokal rejim faol. Firebase kalitlari ulanganda 24/7 APNs/FCM push xabarlar yoqiladi.',
+                  style: const TextStyle(fontSize: 12.5, color: Colors.grey),
+                ),
+                const SizedBox(height: 10),
+                if (st.cloudConnected && ctrl.firebase.isAnonymous)
+                  FilledButton.tonal(
+                    onPressed: () => _openLinkEmailDialog(context, ctrl),
+                    child: const Text('Email va Parol bilan hisobni saqlash'),
+                  ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(foregroundColor: AppTheme.roseAccent),
+                  icon: const Icon(Icons.delete_forever_rounded),
+                  label: const Text('Barcha lokal ma‘lumotlarni tozalash'),
+                  onPressed: () async {
+                    final ok = await showDialog<bool>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        title: const Text('Barcha ma‘lumotlarni o‘chirish?'),
+                        actions: [
+                          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Bekor')),
+                          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Ha, o‘chirish')),
+                        ],
+                      ),
+                    );
+                    if (ok == true) await ctrl.clearAllLocalData();
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _openLinkEmailDialog(BuildContext context, AppController ctrl) async {
+    final emailCtrl = TextEditingController();
+    final passCtrl = TextEditingController();
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Email bilan bog‘lash'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(controller: emailCtrl, decoration: const InputDecoration(labelText: 'Email')),
+            const SizedBox(height: 8),
+            TextField(controller: passCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'Parol')),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Bekor')),
+          FilledButton(
+            onPressed: () async {
+              final err = await ctrl.firebase.linkEmailPassword(emailCtrl.text, passCtrl.text);
+              if (ctx.mounted) {
+                Navigator.pop(ctx);
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(err ?? 'Hisob muvaffaqiyatli saqlandi!')),
+                );
+              }
+            },
+            child: const Text('Saqlash'),
+          ),
+        ],
+      ),
+    );
+  }
+}

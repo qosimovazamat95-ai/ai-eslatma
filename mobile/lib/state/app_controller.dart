@@ -1,0 +1,705 @@
+import 'dart:convert';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
+import '../core/localization/app_strings.dart';
+import '../core/models/app_models.dart';
+import '../core/nlp/local_assistant_engine.dart';
+import '../core/services/calendar_service.dart';
+import '../core/services/firebase_service.dart';
+import '../core/services/notification_service.dart';
+import '../core/services/siri_bridge_service.dart';
+import '../core/services/voice_service.dart';
+
+class AppState {
+  final bool initialized;
+  final bool cloudConnected;
+  final bool isListening;
+  final bool isSpeaking;
+  final bool isThinking;
+  final String partialTranscript;
+  final UserSettingsModel settings;
+  final List<ReminderModel> reminders;
+  final List<FinanceModel> financeRecords;
+  final List<MemoryModel> memories;
+  final List<ChatSessionModel> sessions;
+  final String activeSessionId;
+  final MemoryModel? pendingSensitiveConsent;
+
+  const AppState({
+    this.initialized = false,
+    this.cloudConnected = false,
+    this.isListening = false,
+    this.isSpeaking = false,
+    this.isThinking = false,
+    this.partialTranscript = '',
+    this.settings = const UserSettingsModel(),
+    this.reminders = const [],
+    this.financeRecords = const [],
+    this.memories = const [],
+    this.sessions = const [],
+    this.activeSessionId = 'default',
+    this.pendingSensitiveConsent,
+  });
+
+  ChatSessionModel get activeSession {
+    return sessions.firstWhere(
+      (s) => s.id == activeSessionId,
+      orElse: () => ChatSessionModel(
+        id: activeSessionId,
+        title: 'AI Eslatma',
+        updatedAtMs: DateTime.now().toUtc().millisecondsSinceEpoch,
+        messages: const [],
+      ),
+    );
+  }
+
+  AppState copyWith({
+    bool? initialized,
+    bool? cloudConnected,
+    bool? isListening,
+    bool? isSpeaking,
+    bool? isThinking,
+    String? partialTranscript,
+    UserSettingsModel? settings,
+    List<ReminderModel>? reminders,
+    List<FinanceModel>? financeRecords,
+    List<MemoryModel>? memories,
+    List<ChatSessionModel>? sessions,
+    String? activeSessionId,
+    MemoryModel? pendingSensitiveConsent,
+    bool clearPendingConsent = false,
+  }) {
+    return AppState(
+      initialized: initialized ?? this.initialized,
+      cloudConnected: cloudConnected ?? this.cloudConnected,
+      isListening: isListening ?? this.isListening,
+      isSpeaking: isSpeaking ?? this.isSpeaking,
+      isThinking: isThinking ?? this.isThinking,
+      partialTranscript: partialTranscript ?? this.partialTranscript,
+      settings: settings ?? this.settings,
+      reminders: reminders ?? this.reminders,
+      financeRecords: financeRecords ?? this.financeRecords,
+      memories: memories ?? this.memories,
+      sessions: sessions ?? this.sessions,
+      activeSessionId: activeSessionId ?? this.activeSessionId,
+      pendingSensitiveConsent: clearPendingConsent ? null : (pendingSensitiveConsent ?? this.pendingSensitiveConsent),
+    );
+  }
+}
+
+class AppController extends StateNotifier<AppState> {
+  static const _storageKey = 'ai_eslatma_local_store_v1';
+  static const _uuid = Uuid();
+
+  final FirebaseService firebase;
+  final NotificationService notifications;
+  final VoiceService voice;
+  final CalendarSyncService calendar;
+  final SiriBridgeService siri;
+
+  AppController({
+    required this.firebase,
+    required this.notifications,
+    required this.voice,
+    required this.calendar,
+    required this.siri,
+  }) : super(const AppState());
+
+  Future<void> bootstrap() async {
+    await _loadLocal();
+    await notifications.initialize();
+    await voice.initialize();
+    final cloudOk = await firebase.initialize();
+
+    siri.listenForSiriCommands((cmd) {
+      sendUserMessage(cmd, speakResponse: true);
+    });
+
+    if (state.sessions.isEmpty) {
+      final welcome = ChatMessageModel(
+        id: _uuid.v4(),
+        role: 'assistant',
+        text: AppStrings(state.settings.primaryLang).welcomeMsg,
+        lang: state.settings.primaryLang,
+        createdAtMs: DateTime.now().toUtc().millisecondsSinceEpoch,
+      );
+      final defaultSess = ChatSessionModel(
+        id: 'default',
+        title: 'AI Eslatma',
+        updatedAtMs: welcome.createdAtMs,
+        messages: [welcome],
+      );
+      state = state.copyWith(sessions: [defaultSess], activeSessionId: 'default');
+    }
+
+    if (cloudOk) {
+      try {
+        final cloudReminders = await firebase.fetchReminders();
+        if (cloudReminders.isNotEmpty) {
+          state = state.copyWith(reminders: cloudReminders);
+        }
+      } catch (_) {}
+    }
+
+    state = state.copyWith(initialized: true, cloudConnected: cloudOk);
+    await notifications.scheduleDailyBriefing(
+      hour: state.settings.briefingHour,
+      minute: state.settings.briefingMinute,
+      lang: state.settings.primaryLang,
+    );
+    await _saveLocal();
+  }
+
+  Future<void> _loadLocal() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_storageKey);
+      if (raw == null) return;
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      final settings = map['settings'] != null
+          ? UserSettingsModel.fromJson(Map<String, dynamic>.from(map['settings'] as Map))
+          : const UserSettingsModel();
+      final reminders = ((map['reminders'] as List?) ?? [])
+          .map((e) => ReminderModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+      final finance = ((map['finance'] as List?) ?? [])
+          .map((e) => FinanceModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+      final memories = ((map['memories'] as List?) ?? [])
+          .map((e) => MemoryModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+      final sessions = ((map['sessions'] as List?) ?? [])
+          .map((e) => ChatSessionModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+
+      state = state.copyWith(
+        settings: settings,
+        reminders: reminders,
+        financeRecords: finance,
+        memories: memories,
+        sessions: sessions,
+        activeSessionId: (map['activeSessionId'] ?? 'default').toString(),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _saveLocal() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _storageKey,
+        jsonEncode({
+          'settings': state.settings.toJson(),
+          'reminders': state.reminders.map((e) => e.toJson()).toList(),
+          'finance': state.financeRecords.map((e) => e.toJson()).toList(),
+          'memories': state.memories.map((e) => e.toJson()).toList(),
+          'sessions': state.sessions.map((e) => e.toJson()).toList(),
+          'activeSessionId': state.activeSessionId,
+        }),
+      );
+    } catch (_) {}
+  }
+
+  // ===================== VOICE CONTROLS =====================
+  Future<void> toggleListening() async {
+    if (state.isListening) {
+      await voice.stopListening();
+      state = state.copyWith(isListening: false, partialTranscript: '');
+      return;
+    }
+
+    if (state.isSpeaking) {
+      await interruptSpeech();
+    }
+
+    state = state.copyWith(isListening: true, partialTranscript: '');
+    final ok = await voice.startListening(
+      lang: state.settings.primaryLang,
+      onPartialResult: (partial) {
+        state = state.copyWith(partialTranscript: partial);
+      },
+      onFinalResult: (finalText) {
+        state = state.copyWith(isListening: false, partialTranscript: '');
+        if (finalText.trim().isNotEmpty) {
+          sendUserMessage(finalText.trim(), speakResponse: true);
+        }
+      },
+      onStopped: () {
+        state = state.copyWith(isListening: false);
+      },
+    );
+    if (!ok) {
+      state = state.copyWith(isListening: false);
+    }
+  }
+
+  Future<void> interruptSpeech() async {
+    await voice.stopSpeaking();
+    state = state.copyWith(isSpeaking: false);
+  }
+
+  Future<void> repeatLastResponse() async {
+    await voice.repeatLast(
+      settings: state.settings,
+      onStart: () => state = state.copyWith(isSpeaking: true),
+      onComplete: () => state = state.copyWith(isSpeaking: false),
+    );
+  }
+
+  Future<void> speakText(String text, AppLang lang) async {
+    await voice.speak(
+      text: text,
+      lang: lang,
+      settings: state.settings,
+      onStart: () => state = state.copyWith(isSpeaking: true),
+      onComplete: () {
+        state = state.copyWith(isSpeaking: false);
+        if (state.settings.continuousListening && !state.isListening) {
+          toggleListening();
+        }
+      },
+    );
+  }
+
+  // ===================== CONVERSATION & AI =====================
+  Future<void> sendUserMessage(String rawText, {bool speakResponse = true}) async {
+    final text = rawText.trim();
+    if (text.isEmpty) return;
+
+    final msgLang = LocalAssistantEngine.detectLanguage(text, fallback: state.settings.primaryLang);
+    final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+    final userMsg = ChatMessageModel(
+      id: _uuid.v4(),
+      role: 'user',
+      text: text,
+      lang: msgLang,
+      createdAtMs: now,
+    );
+    _appendMessage(userMsg);
+
+    state = state.copyWith(isThinking: true);
+
+    String replyText = '';
+    AppLang replyLang = msgLang;
+
+    // Try Cloud Gemini Backend first if configured
+    if (state.cloudConnected) {
+      final cloudRes = await firebase.chatWithAssistant(
+        text: text,
+        timezone: state.settings.timezone,
+        sessionId: state.activeSessionId,
+      );
+      if (cloudRes != null && cloudRes.reply.isNotEmpty) {
+        replyText = cloudRes.reply;
+        replyLang = cloudRes.lang;
+        try {
+          final cloudReminders = await firebase.fetchReminders();
+          state = state.copyWith(reminders: cloudReminders);
+          for (final r in cloudReminders) {
+            await notifications.scheduleReminderBackup(r);
+          }
+        } catch (_) {}
+      }
+    }
+
+    // Deterministic Local Engine (Offline / No-Firebase fallback)
+    if (replyText.isEmpty) {
+      final localRes = await _handleLocally(text, msgLang);
+      replyText = localRes;
+    }
+
+    final botMsg = ChatMessageModel(
+      id: _uuid.v4(),
+      role: 'assistant',
+      text: replyText,
+      lang: replyLang,
+      createdAtMs: DateTime.now().toUtc().millisecondsSinceEpoch,
+    );
+    _appendMessage(botMsg);
+    state = state.copyWith(isThinking: false);
+    await _saveLocal();
+
+    if (speakResponse) {
+      await speakText(replyText, replyLang);
+    }
+  }
+
+  void _appendMessage(ChatMessageModel msg) {
+    final sessions = [...state.sessions];
+    final idx = sessions.indexWhere((s) => s.id == state.activeSessionId);
+    if (idx == -1) {
+      sessions.insert(
+        0,
+        ChatSessionModel(
+          id: state.activeSessionId,
+          title: msg.text.length > 40 ? '${msg.text.substring(0, 40)}...' : msg.text,
+          updatedAtMs: msg.createdAtMs,
+          messages: [msg],
+        ),
+      );
+    } else {
+      final cur = sessions[idx];
+      final newTitle = cur.messages.length <= 1 && msg.role == 'user'
+          ? (msg.text.length > 40 ? '${msg.text.substring(0, 40)}...' : msg.text)
+          : cur.title;
+      sessions[idx] = cur.copyWith(
+        title: newTitle,
+        updatedAtMs: msg.createdAtMs,
+        messages: [...cur.messages, msg],
+      );
+    }
+    state = state.copyWith(sessions: sessions);
+  }
+
+  Future<String> _handleLocally(String text, AppLang lang) async {
+    final low = text.toLowerCase();
+
+    // 1) Past discussion query
+    if (RegExp(r'(kecha nima|qanday vazifa topshirgan|gaplashgandik|previous conversation|что мы обсуждали)').hasMatch(low)) {
+      final prev = state.sessions
+          .expand((s) => s.messages)
+          .where((m) => m.role == 'user' && m.text != text)
+          .toList();
+      if (prev.isEmpty) {
+        return lang == AppLang.ru
+            ? 'У нас пока нет прошлых сохранённых бесед.'
+            : lang == AppLang.en
+                ? 'We do not have earlier saved conversations yet.'
+                : 'Hozircha oldingi saqlangan suhbatlar topilmadi.';
+      }
+      final recent = prev.reversed.take(3).map((m) => '• ${m.text}').join('\n');
+      return lang == AppLang.ru
+          ? 'Ваши недавние запросы:\n$recent'
+          : lang == AppLang.en
+              ? 'Here are your recent requests:\n$recent'
+              : 'So‘nggi murojaatlaringiz:\n$recent';
+    }
+
+    // 2) Financial query
+    if (RegExp(r'(qancha pul|qancha qarz|kimlardan|xarajatlarim|oxirgi maosh|spent|owes me|последняя зарплата|сколько потратил)').hasMatch(low)) {
+      return LocalAssistantEngine.answerFinanceQuestion(state.financeRecords, text, lang);
+    }
+
+    // 3) Financial record
+    final fin = LocalAssistantEngine.parseFinance(text);
+    if (fin.isFinance) {
+      final rec = FinanceModel(
+        id: _uuid.v4(),
+        type: fin.type,
+        amount: fin.amount,
+        currency: fin.currency,
+        counterparty: fin.counterparty,
+        category: fin.category,
+        description: fin.description,
+        dueDateMs: fin.dueDateMs,
+        occurredAtMs: DateTime.now().toUtc().millisecondsSinceEpoch,
+      );
+      await addFinanceRecord(rec);
+      final amt = LocalAssistantEngine.formatMoney(rec.amount, rec.currency);
+      return lang == AppLang.ru
+          ? 'Записал (${rec.type.name}): $amt.'
+          : lang == AppLang.en
+              ? 'Recorded (${rec.type.name}): $amt.'
+              : 'Moliyaviy yozuv saqlandi: $amt (${rec.description}).';
+    }
+
+    // 4) Memory query
+    if (RegExp(r'(qayerda ishlayman|onamning tug|men haqimda nima bilasan|what do you remember|что ты помнишь)').hasMatch(low)) {
+      if (state.memories.isEmpty) {
+        return lang == AppLang.ru
+            ? 'В памяти пока ничего не сохранено.'
+            : lang == AppLang.en
+                ? 'Nothing is saved in personal memory yet.'
+                : 'Shaxsiy xotirada hozircha ma‘lumot saqlanmagan.';
+      }
+      final list = state.memories.take(5).map((m) => '• ${m.content}').join('\n');
+      return lang == AppLang.ru
+          ? 'Вот что я помню:\n$list'
+          : lang == AppLang.en
+              ? 'Here is what I remember:\n$list'
+              : 'Xotiramda saqlangan ma‘lumotlar:\n$list';
+    }
+
+    // 5) Memory save (with sensitive consent check)
+    if (RegExp(r"(eslab qol|men haqimda|onamning|otamning|ishlayman|remember that|запомни)").hasMatch(low)) {
+      final isSensitive = RegExp(r'(parol|karta|pin|passport|pasport|kasallik|password|card|пароль|карта)').hasMatch(low);
+      final cleanContent = text
+          .replaceFirst(RegExp(r"^(men haqimda eslab qol:|eslab qol:|remember that:?|запомни:?)\s*", caseSensitive: false), '')
+          .trim();
+      final mem = MemoryModel(
+        id: _uuid.v4(),
+        category: RegExp(r'(ish|maktab|work|работ)').hasMatch(low)
+            ? MemoryCategory.work
+            : RegExp(r"(ona|ota|oila|tug'ilgan|family|birthday|мама)").hasMatch(low)
+                ? MemoryCategory.family
+                : MemoryCategory.profile,
+        content: cleanContent,
+        consented: !isSensitive,
+        sensitive: isSensitive,
+        createdAtMs: DateTime.now().toUtc().millisecondsSinceEpoch,
+        updatedAtMs: DateTime.now().toUtc().millisecondsSinceEpoch,
+      );
+
+      if (isSensitive) {
+        state = state.copyWith(pendingSensitiveConsent: mem);
+        return lang == AppLang.ru
+            ? 'Это конфиденциальная информация. Подтвердите сохранение в диалоге на экране.'
+            : lang == AppLang.en
+                ? 'This looks sensitive. Please confirm in the prompt before I save it.'
+                : 'Bu maxfiy/shaxsiy ma‘lumotga o‘xshaydi. Saqlashdan oldin ekrandagi oynada tasdiqlang.';
+      }
+      await addMemory(mem);
+      return lang == AppLang.ru
+          ? 'Запомнил: «${mem.content}».'
+          : lang == AppLang.en
+              ? 'Saved to memory: "${mem.content}".'
+              : 'Xotiraga saqladim: "${mem.content}".';
+    }
+
+    // 6) Schedule / Reminders list
+    if (RegExp(r"(nima ishlar|rejam qanday|uchrashuvlarim|bo'sh kunim|vazifalar|my reminders|my schedule|мои задачи|планы)").hasMatch(low)) {
+      final active = state.reminders.where((r) => r.status != ReminderStatus.completed).toList()
+        ..sort((a, b) => a.dueAtUtcMs.compareTo(b.dueAtUtcMs));
+      if (active.isEmpty) {
+        return lang == AppLang.ru
+            ? 'У вас пока нет активных задач.'
+            : lang == AppLang.en
+                ? 'You have no active tasks scheduled.'
+                : 'Hozircha rejalashtirilgan faol vazifalaringiz yo‘q.';
+      }
+      final lines = active.take(6).map((r) {
+        final dt = DateTime.fromMillisecondsSinceEpoch(r.dueAtUtcMs, isUtc: true).toLocal();
+        return '• ${r.title} (${DateFormat('dd.MM HH:mm').format(dt)})';
+      }).join('\n');
+      return lang == AppLang.ru
+          ? 'Ваши задачи (${active.length}):\n$lines'
+          : lang == AppLang.en
+              ? 'Your tasks (${active.length}):\n$lines'
+              : 'Rejalaringiz (${active.length} ta):\n$lines';
+    }
+
+    // 7) Create reminder
+    final parsed = LocalAssistantEngine.parseReminder(text);
+    if (parsed.hasTime || RegExp(r"(eslat|uyg'ot|kerak|uchrashuv|majlis|topshirish|remind|напомни)").hasMatch(low)) {
+      final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+      final rem = ReminderModel(
+        id: _uuid.v4(),
+        title: parsed.title,
+        dueAtUtcMs: parsed.dueAtUtcMs,
+        timezone: state.settings.timezone,
+        repeat: parsed.repeat,
+        customIntervalMinutes: parsed.customIntervalMinutes,
+        monthlyDay: parsed.monthlyDay,
+        priority: parsed.priority,
+        category: parsed.category,
+        status: ReminderStatus.active,
+        lang: lang,
+        createdAtMs: nowMs,
+        updatedAtMs: nowMs,
+      );
+      await addReminder(rem);
+      final dt = DateTime.fromMillisecondsSinceEpoch(rem.dueAtUtcMs, isUtc: true).toLocal();
+      final when = DateFormat('dd.MM.yyyy HH:mm').format(dt);
+      return lang == AppLang.ru
+          ? 'Понял. Напомню «${rem.title}» ($when).'
+          : lang == AppLang.en
+              ? 'Got it. I will remind you about "${rem.title}" on $when.'
+              : 'Tushundim. "$when" da "${rem.title}" ni eslataman.';
+    }
+
+    // 8) Greetings / general conversation
+    if (RegExp(r'^(salom|assalomu|hello|hi|привет|здравствуйте)', caseSensitive: false).hasMatch(low)) {
+      return lang == AppLang.ru
+          ? 'Здравствуйте! Чем могу помочь сегодня?'
+          : lang == AppLang.en
+              ? 'Hello! How can I help you today?'
+              : 'Va alaykum assalom! Bugun qanday vazifa yoki eslatmani rejalashtiramiz?';
+    }
+
+    return lang == AppLang.ru
+        ? 'Я вас слушаю! Назовите задачу со временем, финансовую запись или вопрос о вашем расписании.'
+        : lang == AppLang.en
+            ? 'I am ready! Tell me a reminder with a time, an expense, or ask about your calendar.'
+            : 'Tushundim! Menga eslatma vaqtini, xarajat/qarzni yoki kunlik rejangiz haqidagi savolingizni ayting.';
+  }
+
+  // ===================== CRUD ACTIONS =====================
+  Future<void> addReminder(ReminderModel rem) async {
+    final list = [...state.reminders, rem]..sort((a, b) => a.dueAtUtcMs.compareTo(b.dueAtUtcMs));
+    state = state.copyWith(reminders: list);
+    await _saveLocal();
+    await notifications.scheduleReminderBackup(rem);
+    await firebase.syncReminder(rem);
+    await siri.donateShortcutHint(rem.title);
+  }
+
+  Future<void> updateReminder(ReminderModel updated) async {
+    final list = state.reminders.map((r) => r.id == updated.id ? updated : r).toList()
+      ..sort((a, b) => a.dueAtUtcMs.compareTo(b.dueAtUtcMs));
+    state = state.copyWith(reminders: list);
+    await _saveLocal();
+    await notifications.scheduleReminderBackup(updated);
+    await firebase.syncReminder(updated);
+  }
+
+  Future<void> completeReminder(String id) async {
+    final idx = state.reminders.indexWhere((r) => r.id == id);
+    if (idx == -1) return;
+    final updated = state.reminders[idx].copyWith(status: ReminderStatus.completed);
+    await updateReminder(updated);
+    await notifications.cancelReminderBackup(id);
+  }
+
+  Future<void> postponeReminder(String id, Duration delta) async {
+    final idx = state.reminders.indexWhere((r) => r.id == id);
+    if (idx == -1) return;
+    final newDue = DateTime.now().toUtc().add(delta).millisecondsSinceEpoch;
+    final updated = state.reminders[idx].copyWith(dueAtUtcMs: newDue, status: ReminderStatus.active);
+    await updateReminder(updated);
+  }
+
+  Future<void> deleteReminder(String id) async {
+    final list = state.reminders.where((r) => r.id != id).toList();
+    state = state.copyWith(reminders: list);
+    await _saveLocal();
+    await notifications.cancelReminderBackup(id);
+    await firebase.deleteReminder(id);
+  }
+
+  Future<void> addFinanceRecord(FinanceModel rec) async {
+    final list = [rec, ...state.financeRecords];
+    state = state.copyWith(financeRecords: list);
+    await _saveLocal();
+    await firebase.syncFinance(rec);
+  }
+
+  Future<void> settleFinanceRecord(String id) async {
+    final list = state.financeRecords.map((f) => f.id == id ? f.copyWith(settled: !f.settled) : f).toList();
+    state = state.copyWith(financeRecords: list);
+    await _saveLocal();
+    final updated = list.firstWhere((f) => f.id == id);
+    await firebase.syncFinance(updated);
+  }
+
+  Future<void> deleteFinanceRecord(String id) async {
+    state = state.copyWith(financeRecords: state.financeRecords.where((f) => f.id != id).toList());
+    await _saveLocal();
+    await firebase.deleteFinance(id);
+  }
+
+  Future<void> addMemory(MemoryModel mem) async {
+    final list = [mem, ...state.memories];
+    state = state.copyWith(memories: list);
+    await _saveLocal();
+    await firebase.syncMemory(mem);
+  }
+
+  Future<void> confirmPendingMemory(bool allow) async {
+    final pending = state.pendingSensitiveConsent;
+    state = state.copyWith(clearPendingConsent: true);
+    if (allow && pending != null) {
+      await addMemory(pending);
+    }
+  }
+
+  Future<void> updateMemory(MemoryModel mem) async {
+    final list = state.memories.map((m) => m.id == mem.id ? mem : m).toList();
+    state = state.copyWith(memories: list);
+    await _saveLocal();
+    await firebase.syncMemory(mem);
+  }
+
+  Future<void> deleteMemory(String id) async {
+    state = state.copyWith(memories: state.memories.where((m) => m.id != id).toList());
+    await _saveLocal();
+    await firebase.deleteMemory(id);
+  }
+
+  Future<void> deleteAllMemories() async {
+    for (final m in state.memories) {
+      await firebase.deleteMemory(m.id);
+    }
+    state = state.copyWith(memories: []);
+    await _saveLocal();
+  }
+
+  Future<void> startNewSession() async {
+    final id = _uuid.v4();
+    final welcome = ChatMessageModel(
+      id: _uuid.v4(),
+      role: 'assistant',
+      text: AppStrings(state.settings.primaryLang).welcomeMsg,
+      lang: state.settings.primaryLang,
+      createdAtMs: DateTime.now().toUtc().millisecondsSinceEpoch,
+    );
+    final sess = ChatSessionModel(
+      id: id,
+      title: 'Yangi suhbat',
+      updatedAtMs: welcome.createdAtMs,
+      messages: [welcome],
+    );
+    state = state.copyWith(sessions: [sess, ...state.sessions], activeSessionId: id);
+    await _saveLocal();
+  }
+
+  void switchSession(String id) {
+    state = state.copyWith(activeSessionId: id);
+    _saveLocal();
+  }
+
+  Future<void> deleteSession(String id) async {
+    final remaining = state.sessions.where((s) => s.id != id).toList();
+    final nextId = remaining.isNotEmpty ? remaining.first.id : 'default';
+    state = state.copyWith(sessions: remaining, activeSessionId: nextId);
+    await _saveLocal();
+  }
+
+  Future<void> updateSettings(UserSettingsModel updated) async {
+    state = state.copyWith(settings: updated);
+    await _saveLocal();
+    await notifications.scheduleDailyBriefing(
+      hour: updated.briefingHour,
+      minute: updated.briefingMinute,
+      lang: updated.primaryLang,
+    );
+  }
+
+  String buildLocalDailyBriefing() {
+    final lang = state.settings.primaryLang;
+    final now = DateTime.now();
+    final todayTasks = state.reminders.where((r) {
+      if (r.status == ReminderStatus.completed) return false;
+      final d = DateTime.fromMillisecondsSinceEpoch(r.dueAtUtcMs, isUtc: true).toLocal();
+      return (d.year == now.year && d.month == now.month && d.day == now.day) || d.isBefore(now);
+    }).toList();
+
+    final summary = LocalAssistantEngine.computeSummary(state.financeRecords);
+    final pendingPay = summary.upcomingPayments.length;
+
+    if (lang == AppLang.ru) {
+      return 'Доброе утро! Сегодня у вас ${todayTasks.length} задач(и) и $pendingPay предстоящих платежей.';
+    }
+    if (lang == AppLang.en) {
+      return 'Good morning! You have ${todayTasks.length} task(s) today and $pendingPay pending payment(s).';
+    }
+    return 'Xayrli tong! Bugun sizda ${todayTasks.length} ta muhim vazifa va $pendingPay ta kutilayotgan to‘lov bor.';
+  }
+
+  Future<void> clearAllLocalData() async {
+    state = state.copyWith(reminders: [], financeRecords: [], memories: [], sessions: []);
+    await _saveLocal();
+  }
+}
+
+final appControllerProvider = StateNotifierProvider<AppController, AppState>((ref) {
+  final firebase = FirebaseService();
+  return AppController(
+    firebase: firebase,
+    notifications: NotificationService(),
+    voice: VoiceService(firebase),
+    calendar: CalendarSyncService(),
+    siri: SiriBridgeService(),
+  );
+});
