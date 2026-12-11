@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
@@ -304,6 +305,23 @@ class AppController extends StateNotifier<AppState> {
       }
     }
 
+    // Try Direct Gemini Online Mode if user entered a Gemini API Key in Settings
+    if (replyText.isEmpty && state.settings.geminiApiKey.trim().isNotEmpty) {
+      final localActionRes = await _handleLocally(text, msgLang, conversationalFallback: false);
+      if (localActionRes.isNotEmpty) {
+        replyText = localActionRes;
+      } else {
+        final geminiReply = await _callDirectGeminiChat(
+          apiKey: state.settings.geminiApiKey.trim(),
+          userText: text,
+          lang: msgLang,
+        );
+        if (geminiReply != null && geminiReply.isNotEmpty) {
+          replyText = geminiReply;
+        }
+      }
+    }
+
     // Deterministic Local Engine (Offline / No-Firebase fallback)
     if (replyText.isEmpty) {
       final localRes = await _handleLocally(text, msgLang);
@@ -353,7 +371,61 @@ class AppController extends StateNotifier<AppState> {
     state = state.copyWith(sessions: sessions);
   }
 
-  Future<String> _handleLocally(String text, AppLang lang) async {
+  Future<String?> _callDirectGeminiChat({
+    required String apiKey,
+    required String userText,
+    required AppLang lang,
+  }) async {
+    try {
+      final summary = LocalAssistantEngine.computeSummary(state.financeRecords);
+      final activeRems = state.reminders
+          .where((r) => r.status != ReminderStatus.completed)
+          .take(8)
+          .map((r) => '${r.title} (${DateFormat('dd.MM HH:mm').format(DateTime.fromMillisecondsSinceEpoch(r.dueAtUtcMs, isUtc: true).toLocal())})')
+          .join('; ');
+      final mems = state.memories.take(6).map((m) => m.content).join('; ');
+
+      final sysPrompt = 'You are AI Eslatma, a natural, warm, intelligent personal AI assistant. '
+          'Reply naturally in ${lang == AppLang.ru ? 'Russian' : lang == AppLang.en ? 'English' : 'Uzbek'}. '
+          'Never invent saved items. Actual stored reminders: [${activeRems.isEmpty ? 'none' : activeRems}]. '
+          'Balance: ${LocalAssistantEngine.formatMoney(summary.availableBalance)}. '
+          'Saved memories: [${mems.isEmpty ? 'none' : mems}]. Keep responses concise for voice.';
+
+      final uri = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey',
+      );
+      final resp = await http
+          .post(
+            uri,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'systemInstruction': {
+                'parts': [
+                  {'text': sysPrompt}
+                ],
+              },
+              'contents': [
+                {
+                  'role': 'user',
+                  'parts': [
+                    {'text': userText}
+                  ],
+                }
+              ],
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      if (resp.statusCode != 200) return null;
+      final data = jsonDecode(resp.body) as Map<String, dynamic>;
+      final parts = data['candidates']?.firstOrNull?['content']?['parts'] as List?;
+      return parts?.firstOrNull?['text']?.toString().trim();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<String> _handleLocally(String text, AppLang lang, {bool conversationalFallback = true}) async {
     final low = text.toLowerCase();
 
     // 1) Past discussion query
@@ -363,14 +435,18 @@ class AppController extends StateNotifier<AppState> {
           .where((m) => m.role == 'user' && m.text != text)
           .toList();
       if (prev.isEmpty) {
-        return lang == AppLang.ru
+        if (!conversationalFallback) return '';
+
+    return lang == AppLang.ru
             ? 'У нас пока нет прошлых сохранённых бесед.'
             : lang == AppLang.en
                 ? 'We do not have earlier saved conversations yet.'
                 : 'Hozircha oldingi saqlangan suhbatlar topilmadi.';
       }
       final recent = prev.reversed.take(3).map((m) => '• ${m.text}').join('\n');
-      return lang == AppLang.ru
+      if (!conversationalFallback) return '';
+
+    return lang == AppLang.ru
           ? 'Ваши недавние запросы:\n$recent'
           : lang == AppLang.en
               ? 'Here are your recent requests:\n$recent'
@@ -398,7 +474,9 @@ class AppController extends StateNotifier<AppState> {
       );
       await addFinanceRecord(rec);
       final amt = LocalAssistantEngine.formatMoney(rec.amount, rec.currency);
-      return lang == AppLang.ru
+      if (!conversationalFallback) return '';
+
+    return lang == AppLang.ru
           ? 'Записал (${rec.type.name}): $amt.'
           : lang == AppLang.en
               ? 'Recorded (${rec.type.name}): $amt.'
@@ -408,14 +486,18 @@ class AppController extends StateNotifier<AppState> {
     // 4) Memory query
     if (RegExp(r'(qayerda ishlayman|onamning tug|men haqimda nima bilasan|what do you remember|что ты помнишь)').hasMatch(low)) {
       if (state.memories.isEmpty) {
-        return lang == AppLang.ru
+        if (!conversationalFallback) return '';
+
+    return lang == AppLang.ru
             ? 'В памяти пока ничего не сохранено.'
             : lang == AppLang.en
                 ? 'Nothing is saved in personal memory yet.'
                 : 'Shaxsiy xotirada hozircha ma‘lumot saqlanmagan.';
       }
       final list = state.memories.take(5).map((m) => '• ${m.content}').join('\n');
-      return lang == AppLang.ru
+      if (!conversationalFallback) return '';
+
+    return lang == AppLang.ru
           ? 'Вот что я помню:\n$list'
           : lang == AppLang.en
               ? 'Here is what I remember:\n$list'
@@ -444,14 +526,18 @@ class AppController extends StateNotifier<AppState> {
 
       if (isSensitive) {
         state = state.copyWith(pendingSensitiveConsent: mem);
-        return lang == AppLang.ru
+        if (!conversationalFallback) return '';
+
+    return lang == AppLang.ru
             ? 'Это конфиденциальная информация. Подтвердите сохранение в диалоге на экране.'
             : lang == AppLang.en
                 ? 'This looks sensitive. Please confirm in the prompt before I save it.'
                 : 'Bu maxfiy/shaxsiy ma‘lumotga o‘xshaydi. Saqlashdan oldin ekrandagi oynada tasdiqlang.';
       }
       await addMemory(mem);
-      return lang == AppLang.ru
+      if (!conversationalFallback) return '';
+
+    return lang == AppLang.ru
           ? 'Запомнил: «${mem.content}».'
           : lang == AppLang.en
               ? 'Saved to memory: "${mem.content}".'
@@ -463,7 +549,9 @@ class AppController extends StateNotifier<AppState> {
       final active = state.reminders.where((r) => r.status != ReminderStatus.completed).toList()
         ..sort((a, b) => a.dueAtUtcMs.compareTo(b.dueAtUtcMs));
       if (active.isEmpty) {
-        return lang == AppLang.ru
+        if (!conversationalFallback) return '';
+
+    return lang == AppLang.ru
             ? 'У вас пока нет активных задач.'
             : lang == AppLang.en
                 ? 'You have no active tasks scheduled.'
@@ -473,7 +561,9 @@ class AppController extends StateNotifier<AppState> {
         final dt = DateTime.fromMillisecondsSinceEpoch(r.dueAtUtcMs, isUtc: true).toLocal();
         return '• ${r.title} (${DateFormat('dd.MM HH:mm').format(dt)})';
       }).join('\n');
-      return lang == AppLang.ru
+      if (!conversationalFallback) return '';
+
+    return lang == AppLang.ru
           ? 'Ваши задачи (${active.length}):\n$lines'
           : lang == AppLang.en
               ? 'Your tasks (${active.length}):\n$lines'
@@ -502,7 +592,9 @@ class AppController extends StateNotifier<AppState> {
       await addReminder(rem);
       final dt = DateTime.fromMillisecondsSinceEpoch(rem.dueAtUtcMs, isUtc: true).toLocal();
       final when = DateFormat('dd.MM.yyyy HH:mm').format(dt);
-      return lang == AppLang.ru
+      if (!conversationalFallback) return '';
+
+    return lang == AppLang.ru
           ? 'Понял. Напомню «${rem.title}» ($when).'
           : lang == AppLang.en
               ? 'Got it. I will remind you about "${rem.title}" on $when.'
@@ -511,12 +603,16 @@ class AppController extends StateNotifier<AppState> {
 
     // 8) Greetings / general conversation
     if (RegExp(r'^(salom|assalomu|hello|hi|привет|здравствуйте)', caseSensitive: false).hasMatch(low)) {
-      return lang == AppLang.ru
+      if (!conversationalFallback) return '';
+
+    return lang == AppLang.ru
           ? 'Здравствуйте! Чем могу помочь сегодня?'
           : lang == AppLang.en
               ? 'Hello! How can I help you today?'
               : 'Va alaykum assalom! Bugun qanday vazifa yoki eslatmani rejalashtiramiz?';
     }
+
+    if (!conversationalFallback) return '';
 
     return lang == AppLang.ru
         ? 'Я вас слушаю! Назовите задачу со временем, финансовую запись или вопрос о вашем расписании.'

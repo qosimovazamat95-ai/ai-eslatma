@@ -90,7 +90,7 @@ class SettingsScreen extends ConsumerWidget {
                     Expanded(
                       child: OutlinedButton.icon(
                         icon: const Icon(Icons.key_rounded, size: 18),
-                        label: Text(set.geminiApiKey.isEmpty ? 'Gemini Ovoz kaliti' : 'Gemini Ovoz ✓'),
+                        label: Text(set.geminiApiKey.isEmpty ? 'Gemini Online kaliti' : 'Gemini Online ✓'),
                         onPressed: () => _openGeminiKeyDialog(context, ctrl, set),
                       ),
                     ),
@@ -205,13 +205,13 @@ class SettingsScreen extends ConsumerWidget {
     await showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Gemini API Kaliti (Ovoz uchun)'),
+        title: const Text('Gemini Online Rejimi (API Kalit)'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'O‘zbek tilida Gemini’ning tabiiy ovozida gapirishi uchun Google AI Studio kalitingizni kiriting:',
+              'O‘zbek tilida xuddi Gemini Online rejimidek gaplashishi va ovoz chiqarishi uchun Google AI Studio kalitingizni (aistudio.google.com) kiriting:',
               style: TextStyle(fontSize: 12.5, color: Colors.grey),
             ),
             const SizedBox(height: 10),
