@@ -322,6 +322,7 @@ class UserSettingsModel {
   final int briefingHour;
   final int briefingMinute;
   final String timezone;
+  final String geminiApiKey;
 
   const UserSettingsModel({
     this.primaryLang = AppLang.uz,
@@ -334,6 +335,7 @@ class UserSettingsModel {
     this.briefingHour = 8,
     this.briefingMinute = 0,
     this.timezone = 'Asia/Tashkent',
+    this.geminiApiKey = '',
   });
 
   UserSettingsModel copyWith({
@@ -347,6 +349,7 @@ class UserSettingsModel {
     int? briefingHour,
     int? briefingMinute,
     String? timezone,
+    String? geminiApiKey,
   }) {
     return UserSettingsModel(
       primaryLang: primaryLang ?? this.primaryLang,
@@ -359,6 +362,7 @@ class UserSettingsModel {
       briefingHour: briefingHour ?? this.briefingHour,
       briefingMinute: briefingMinute ?? this.briefingMinute,
       timezone: timezone ?? this.timezone,
+      geminiApiKey: geminiApiKey ?? this.geminiApiKey,
     );
   }
 
@@ -373,6 +377,7 @@ class UserSettingsModel {
         'briefingHour': briefingHour,
         'briefingMinute': briefingMinute,
         'timezone': timezone,
+        'geminiApiKey': geminiApiKey,
       };
 
   factory UserSettingsModel.fromJson(Map<String, dynamic> json) {
@@ -387,6 +392,7 @@ class UserSettingsModel {
       briefingHour: (json['briefingHour'] as num?)?.toInt() ?? 8,
       briefingMinute: (json['briefingMinute'] as num?)?.toInt() ?? 0,
       timezone: (json['timezone'] ?? 'Asia/Tashkent').toString(),
+      geminiApiKey: (json['geminiApiKey'] ?? '').toString(),
     );
   }
 }

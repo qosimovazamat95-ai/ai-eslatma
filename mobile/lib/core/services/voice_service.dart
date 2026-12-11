@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:http/http.dart' as http;
 import 'package:speech_to_text/speech_to_text.dart';
 import '../models/app_models.dart';
 import 'firebase_service.dart';
@@ -25,6 +26,7 @@ class VoiceService {
   String get lastSpokenText => _lastSpokenText;
 
   Future<void> initialize() async {
+    if (kIsWeb) return;
     try {
       await _tts.setSharedInstance(true);
       await _tts.setIosAudioCategory(
@@ -92,6 +94,148 @@ class VoiceService {
     } catch (_) {}
   }
 
+  String _normalizeTextForTts(String text, AppLang lang) {
+    var clean = text
+        .replaceAll(RegExp(r'[‘’`´]'), "'")
+        .replaceAll('•', '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (lang == AppLang.uz) {
+      clean = clean.replaceAll("so'm", 'sum');
+    }
+    return clean;
+  }
+
+  Uint8List _ensureWavIfPcm(Uint8List rawBytes, String mimeType) {
+    final lower = mimeType.toLowerCase();
+    // Already WAV or MP3
+    if (lower.contains('wav') || lower.contains('mp3') || lower.contains('mpeg')) {
+      if (rawBytes.length >= 4 && rawBytes[0] == 0x52 && rawBytes[1] == 0x49 && rawBytes[2] == 0x46 && rawBytes[3] == 0x46) {
+        return rawBytes;
+      }
+    }
+    // Wrap raw 16-bit PCM (Gemini default 24000 Hz mono) in a standard 44-byte RIFF/WAV header
+    int sampleRate = 24000;
+    final rateMatch = RegExp(r'rate=(\d+)').firstMatch(lower);
+    if (rateMatch != null) {
+      sampleRate = int.tryParse(rateMatch.group(1)!) ?? 24000;
+    }
+    const channels = 1;
+    const bitsPerSample = 16;
+    final byteRate = sampleRate * channels * (bitsPerSample ~/ 8);
+    final dataLen = rawBytes.length;
+    final header = ByteData(44);
+    header.setUint32(0, 0x52494646, Endian.big); // "RIFF"
+    header.setUint32(4, 36 + dataLen, Endian.little);
+    header.setUint32(8, 0x57415645, Endian.big); // "WAVE"
+    header.setUint32(12, 0x666D7420, Endian.big); // "fmt "
+    header.setUint32(16, 16, Endian.little);
+    header.setUint16(20, 1, Endian.little); // PCM
+    header.setUint16(22, channels, Endian.little);
+    header.setUint32(24, sampleRate, Endian.little);
+    header.setUint32(28, byteRate, Endian.little);
+    header.setUint16(32, channels * (bitsPerSample ~/ 8), Endian.little);
+    header.setUint16(34, bitsPerSample, Endian.little);
+    header.setUint32(36, 0x64617461, Endian.big); // "data"
+    header.setUint32(40, dataLen, Endian.little);
+
+    final wav = Uint8List(44 + dataLen);
+    wav.setAll(0, header.buffer.asUint8List());
+    wav.setAll(44, rawBytes);
+    return wav;
+  }
+
+  Future<CloudVoiceAudio?> _callDirectGeminiTts({
+    required String apiKey,
+    required String text,
+    required AppLang lang,
+    required String voiceStyle,
+  }) async {
+    try {
+      final voiceName = voiceStyle == 'male' ? 'Charon' : 'Aoede';
+      final prompt = lang == AppLang.uz
+          ? 'Read the following Uzbek text clearly, warmly, and with natural standard Uzbek pronunciation:\n$text'
+          : lang == AppLang.ru
+              ? 'Прочитай естественно на русском языке:\n$text'
+              : 'Read clearly and naturally in English:\n$text';
+
+      final uri = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=$apiKey',
+      );
+      final resp = await http
+          .post(
+            uri,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'contents': [
+                {
+                  'role': 'user',
+                  'parts': [
+                    {'text': prompt}
+                  ],
+                }
+              ],
+              'generationConfig': {
+                'responseModalities': ['AUDIO'],
+                'speechConfig': {
+                  'voiceConfig': {
+                    'prebuiltVoiceConfig': {'voiceName': voiceName},
+                  },
+                },
+              },
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      if (resp.statusCode != 200) return null;
+      final data = jsonDecode(resp.body) as Map<String, dynamic>;
+      final candidates = data['candidates'] as List?;
+      final parts = candidates?.firstOrNull?['content']?['parts'] as List?;
+      final inlineData = parts?.firstOrNull?['inlineData'] as Map<String, dynamic>?;
+      final b64 = inlineData?['data'] as String?;
+      if (b64 == null || b64.isEmpty) return null;
+      final mime = (inlineData?['mimeType'] ?? 'audio/L16;codec=pcm;rate=24000').toString();
+      return CloudVoiceAudio(b64, mime);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _selectBestDeviceVoice(AppLang lang, String voiceStyle) async {
+    try {
+      final rawVoices = await _tts.getVoices;
+      if (rawVoices is! List || rawVoices.isEmpty) return;
+
+      final prefix = lang == AppLang.ru ? 'ru' : lang == AppLang.en ? 'en' : 'uz';
+      final femaleHints = ['madina', 'aria', 'ava', 'jenny', 'svetlana', 'irina', 'female'];
+      final maleHints = ['sardor', 'andrew', 'brian', 'dmitry', 'pavel', 'male'];
+      final hints = voiceStyle == 'male' ? maleHints : femaleHints;
+
+      Map<String, String>? bestVoice;
+      int bestScore = -1;
+
+      for (final item in rawVoices) {
+        if (item is! Map) continue;
+        final name = (item['name'] ?? '').toString();
+        final locale = (item['locale'] ?? '').toString();
+        if (!locale.toLowerCase().startsWith(prefix)) continue;
+
+        int score = 1;
+        final low = name.toLowerCase();
+        if (low.contains('online') || low.contains('natural') || low.contains('neural')) score += 50;
+        if (hints.any((h) => low.contains(h))) score += 20;
+        if (score > bestScore) {
+          bestScore = score;
+          bestVoice = {'name': name, 'locale': locale};
+        }
+      }
+
+      if (bestVoice != null) {
+        await _tts.setVoice(bestVoice);
+      }
+    } catch (_) {}
+  }
+
   Future<void> speak({
     required String text,
     required AppLang lang,
@@ -110,32 +254,44 @@ class VoiceService {
     _isSpeaking = true;
     onStart();
 
-    // 1) Hybrid Cloud Neural TTS (Uzbek/Russian/English) when Firebase is online
-    if (settings.preferNeuralVoice && _firebase.isCloudEnabled) {
-      final cloudAudio = await _firebase.synthesizeSpeech(
-        text: text,
-        lang: lang,
-        voiceStyle: settings.voiceStyle,
-      );
+    // 1) Gemini Neural TTS (via Firebase Cloud Function OR direct user Gemini API key)
+    if (settings.preferNeuralVoice) {
+      CloudVoiceAudio? cloudAudio;
+      if (_firebase.isCloudEnabled) {
+        cloudAudio = await _firebase.synthesizeSpeech(
+          text: text,
+          lang: lang,
+          voiceStyle: settings.voiceStyle,
+        );
+      } else if (settings.geminiApiKey.trim().isNotEmpty) {
+        cloudAudio = await _callDirectGeminiTts(
+          apiKey: settings.geminiApiKey.trim(),
+          text: text,
+          lang: lang,
+          voiceStyle: settings.voiceStyle,
+        );
+      }
+
       if (cloudAudio != null) {
         try {
-          final Uint8List bytes = base64Decode(cloudAudio.base64Audio);
+          final wavBytes = _ensureWavIfPcm(base64Decode(cloudAudio.base64Audio), cloudAudio.mimeType);
           _player.onPlayerComplete.first.then((_) {
             _isSpeaking = false;
             onComplete();
           });
           await _player.setPlaybackRate(settings.voiceSpeed);
-          await _player.play(BytesSource(bytes));
+          await _player.play(BytesSource(wavBytes, mimeType: 'audio/wav'));
           return;
         } catch (_) {}
       }
     }
 
-    // 2) Device Native TTS Fallback (flutter_tts)
+    // 2) Device / Browser Native TTS Fallback with explicit Uzbek voice selection
     try {
       final ttsLang = lang == AppLang.ru ? 'ru-RU' : lang == AppLang.en ? 'en-US' : 'uz-UZ';
       await _tts.setLanguage(ttsLang);
-      await _tts.setSpeechRate((settings.voiceSpeed * 0.5).clamp(0.25, 0.9));
+      await _selectBestDeviceVoice(lang, settings.voiceStyle);
+      await _tts.setSpeechRate(kIsWeb ? settings.voiceSpeed : (settings.voiceSpeed * 0.5).clamp(0.25, 0.9));
       await _tts.setPitch(1.0);
       _tts.setCompletionHandler(() {
         _isSpeaking = false;
@@ -145,7 +301,7 @@ class VoiceService {
         _isSpeaking = false;
         onComplete();
       });
-      await _tts.speak(text);
+      await _tts.speak(_normalizeTextForTts(text, lang));
     } catch (_) {
       _isSpeaking = false;
       onComplete();

@@ -84,6 +84,29 @@ class SettingsScreen extends ConsumerWidget {
                   value: set.continuousListening,
                   onChanged: (v) => ctrl.updateSettings(set.copyWith(continuousListening: v)),
                 ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.key_rounded, size: 18),
+                        label: Text(set.geminiApiKey.isEmpty ? 'Gemini Ovoz kaliti' : 'Gemini Ovoz ✓'),
+                        onPressed: () => _openGeminiKeyDialog(context, ctrl, set),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton.tonalIcon(
+                        icon: const Icon(Icons.record_voice_over_rounded, size: 18),
+                        label: const Text('Ovozni sinash'),
+                        onPressed: () => ctrl.speakText(
+                          "Assalomu alaykum! Men AI Eslatma yordamchingizman. Bugungi vazifalaringizni eslatib turaman.",
+                          AppLang.uz,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -174,6 +197,42 @@ class SettingsScreen extends ConsumerWidget {
           ),
         ),
       ],
+    );
+  }
+
+  Future<void> _openGeminiKeyDialog(BuildContext context, AppController ctrl, UserSettingsModel set) async {
+    final keyCtrl = TextEditingController(text: set.geminiApiKey);
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Gemini API Kaliti (Ovoz uchun)'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'O‘zbek tilida Gemini’ning tabiiy ovozida gapirishi uchun Google AI Studio kalitingizni kiriting:',
+              style: TextStyle(fontSize: 12.5, color: Colors.grey),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: keyCtrl,
+              obscureText: true,
+              decoration: const InputDecoration(labelText: 'AIza...'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Bekor')),
+          FilledButton(
+            onPressed: () async {
+              await ctrl.updateSettings(set.copyWith(geminiApiKey: keyCtrl.text.trim()));
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: const Text('Saqlash'),
+          ),
+        ],
+      ),
     );
   }
 
