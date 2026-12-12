@@ -198,7 +198,11 @@ class VoiceService {
 
   Future<void> _selectBestDeviceVoice(AppLang lang, String voiceStyle) async {
     try {
-      final rawVoices = await _tts.getVoices;
+      dynamic rawVoices = await _tts.getVoices;
+      if (rawVoices is! List || rawVoices.isEmpty) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        rawVoices = await _tts.getVoices;
+      }
       if (rawVoices is! List || rawVoices.isEmpty) return;
 
       final prefix = lang == AppLang.ru ? 'ru' : lang == AppLang.en ? 'en' : 'uz';
@@ -218,6 +222,8 @@ class VoiceService {
         int score = 1;
         final low = name.toLowerCase();
         if (low.contains('online') || low.contains('natural') || low.contains('neural')) score += 50;
+        if (voiceStyle == 'male' && low.contains('sardor')) score += 100;
+        if (voiceStyle == 'female' && low.contains('madina')) score += 100;
         if (hints.any((h) => low.contains(h))) score += 20;
         if (score > bestScore) {
           bestScore = score;

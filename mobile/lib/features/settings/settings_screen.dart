@@ -57,8 +57,8 @@ class SettingsScreen extends ConsumerWidget {
                   value: set.voiceStyle,
                   decoration: const InputDecoration(labelText: 'Ovoz turi'),
                   items: const [
-                    DropdownMenuItem(value: 'female', child: Text('Ayol ovozi (Aoede / Madina)')),
-                    DropdownMenuItem(value: 'male', child: Text('Erkak ovozi (Charon / Sardor)')),
+                    DropdownMenuItem(value: 'male', child: Text('Sardor Neural (uz-UZ) — Bepul')),
+                    DropdownMenuItem(value: 'female', child: Text('Madina Neural (uz-UZ) — Bepul')),
                   ],
                   onChanged: (v) => ctrl.updateSettings(set.copyWith(voiceStyle: v ?? 'female')),
                 ),
@@ -73,8 +73,8 @@ class SettingsScreen extends ConsumerWidget {
                 ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Online neyron ovoz (Gibrid TTS)'),
-                  subtitle: const Text('Online paytda server ovozi, offline paytda telefon ovozi'),
+                  title: const Text('Gemini TTS ovozidan foydalanish (API kalit bilan)'),
+                  subtitle: const Text('O‘chiq bo‘lsa bepul Edge Sardor/Madina Neural ishlaydi'),
                   value: set.preferNeuralVoice,
                   onChanged: (v) => ctrl.updateSettings(set.copyWith(preferNeuralVoice: v)),
                 ),
