@@ -84,26 +84,6 @@ class SettingsScreen extends ConsumerWidget {
                   value: set.continuousListening,
                   onChanged: (v) => ctrl.updateSettings(set.copyWith(continuousListening: v)),
                 ),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        icon: const Icon(Icons.key_rounded, size: 18),
-                        label: Text(set.geminiApiKey.isEmpty ? 'Gemini Online kaliti' : 'Gemini Online ✓'),
-                        onPressed: () => _openGeminiKeyDialog(context, ctrl, set),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        icon: const Icon(Icons.record_voice_over_outlined, size: 18),
-                        label: Text(set.azureSpeechKey.isEmpty ? 'Sardor kaliti' : 'Sardor ✓'),
-                        onPressed: () => _openAzureKeyDialog(context, ctrl, set),
-                      ),
-                    ),
-                  ],
-                ),
                 const SizedBox(height: 8),
                 SizedBox(
                   width: double.infinity,
@@ -206,91 +186,6 @@ class SettingsScreen extends ConsumerWidget {
           ),
         ),
       ],
-    );
-  }
-
-  Future<void> _openAzureKeyDialog(BuildContext context, AppController ctrl, UserSettingsModel set) async {
-    final keyCtrl = TextEditingController(text: set.azureSpeechKey);
-    final regCtrl = TextEditingController(text: set.azureSpeechRegion);
-    await showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Azure Sardor Neural (iPhone & Chrome)'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Google Chrome va iPhone’da ham aynan uz-UZ-SardorNeural ovozini ishlatish uchun Microsoft Azure Speech bepul kalitini (oyiga 500 000 belgi bepul) kiriting:',
-              style: TextStyle(fontSize: 12.5, color: Colors.grey),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: keyCtrl,
-              obscureText: true,
-              decoration: const InputDecoration(labelText: 'Azure Speech Key'),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: regCtrl,
-              decoration: const InputDecoration(labelText: 'Region (masalan: eastus)'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Bekor')),
-          FilledButton(
-            onPressed: () async {
-              await ctrl.updateSettings(set.copyWith(
-                azureSpeechKey: keyCtrl.text.trim(),
-                azureSpeechRegion: regCtrl.text.trim().isEmpty ? 'eastus' : regCtrl.text.trim(),
-              ));
-              if (ctx.mounted) Navigator.pop(ctx);
-            },
-            child: const Text('Saqlash'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _openGeminiKeyDialog(BuildContext context, AppController ctrl, UserSettingsModel set) async {
-    final keyCtrl = TextEditingController(text: set.geminiApiKey);
-    await showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Gemini Online Rejimi (API Kalit)'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'O‘zbek tilida xuddi Gemini Online rejimidek gaplashishi va ovoz chiqarishi uchun Google AI Studio kalitingizni (aistudio.google.com) kiriting:',
-              style: TextStyle(fontSize: 12.5, color: Colors.grey),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: keyCtrl,
-              obscureText: true,
-              decoration: const InputDecoration(labelText: 'AIza...'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Bekor')),
-          FilledButton(
-            onPressed: () async {
-              final k = keyCtrl.text.trim();
-              await ctrl.updateSettings(set.copyWith(
-                geminiApiKey: k,
-                preferNeuralVoice: k.isNotEmpty ? true : set.preferNeuralVoice,
-              ));
-              if (ctx.mounted) Navigator.pop(ctx);
-            },
-            child: const Text('Saqlash'),
-          ),
-        ],
-      ),
     );
   }
 

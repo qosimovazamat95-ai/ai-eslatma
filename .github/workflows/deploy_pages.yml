@@ -27,7 +27,7 @@ jobs:
         working-directory: mobile
         run: |
           flutter pub get
-          flutter build web --release --base-href "/ai-eslatma/"
+          flutter build web --release --base-href "/ai-eslatma/" --dart-define=GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}
       - name: Upload Pages Artifact
         uses: actions/upload-pages-artifact@v3
         with:

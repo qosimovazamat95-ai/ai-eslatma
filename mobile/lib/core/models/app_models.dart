@@ -311,6 +311,8 @@ class ChatSessionModel {
   }
 }
 
+const String kDefaultGeminiApiKey = String.fromEnvironment('GEMINI_API_KEY');
+
 class UserSettingsModel {
   final AppLang primaryLang;
   final bool darkMode;
@@ -333,11 +335,11 @@ class UserSettingsModel {
     this.voiceStyle = 'male',
     this.continuousListening = false,
     this.muted = false,
-    this.preferNeuralVoice = false,
+    this.preferNeuralVoice = true,
     this.briefingHour = 8,
     this.briefingMinute = 0,
     this.timezone = 'Asia/Tashkent',
-    this.geminiApiKey = '',
+    this.geminiApiKey = kDefaultGeminiApiKey,
     this.azureSpeechKey = '',
     this.azureSpeechRegion = 'eastus',
   });
@@ -402,7 +404,9 @@ class UserSettingsModel {
       briefingHour: (json['briefingHour'] as num?)?.toInt() ?? 8,
       briefingMinute: (json['briefingMinute'] as num?)?.toInt() ?? 0,
       timezone: (json['timezone'] ?? 'Asia/Tashkent').toString(),
-      geminiApiKey: (json['geminiApiKey'] ?? '').toString(),
+      geminiApiKey: (json['geminiApiKey'] ?? '').toString().trim().isEmpty
+          ? kDefaultGeminiApiKey
+          : json['geminiApiKey'].toString(),
       azureSpeechKey: (json['azureSpeechKey'] ?? '').toString(),
       azureSpeechRegion: (json['azureSpeechRegion'] ?? 'eastus').toString(),
     );
