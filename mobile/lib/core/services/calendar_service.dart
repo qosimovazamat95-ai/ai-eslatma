@@ -2,12 +2,15 @@ import 'package:device_calendar/device_calendar.dart';
 import 'package:flutter/foundation.dart';
 import 'package:timezone/timezone.dart' as tz;
 import '../models/app_models.dart';
+import 'ics_export.dart';
 
 class CalendarSyncService {
   final DeviceCalendarPlugin _plugin = DeviceCalendarPlugin();
 
   Future<bool> exportReminderToDeviceCalendar(ReminderModel rem) async {
-    if (kIsWeb) return false;
+    if (kIsWeb) {
+      return IcsExportHelper.exportReminderIcs(rem);
+    }
     try {
       var perm = await _plugin.hasPermissions();
       if (perm.isSuccess && !(perm.data ?? false)) {

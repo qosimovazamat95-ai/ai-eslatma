@@ -5,16 +5,20 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
 import 'package:speech_to_text/speech_to_text.dart';
 import '../models/app_models.dart';
+import 'alarm_helper.dart';
 import 'firebase_service.dart';
+import 'web_audio_recorder.dart';
 
 class VoiceService {
   final SpeechToText _stt = SpeechToText();
   final FlutterTts _tts = FlutterTts();
   final AudioPlayer _player = AudioPlayer();
+  final WebAudioRecorder _webRecorder = WebAudioRecorder();
   final FirebaseService _firebase;
 
   bool _sttInitialized = false;
   bool _isListening = false;
+  bool _usingWebRecorder = false;
   bool _isSpeaking = false;
   String _lastSpokenText = '';
   AppLang _lastSpokenLang = AppLang.uz;
@@ -22,6 +26,7 @@ class VoiceService {
   VoiceService(this._firebase);
 
   bool get isListening => _isListening;
+  bool get isUsingWebRecorder => _usingWebRecorder;
   bool get isSpeaking => _isSpeaking;
   String get lastSpokenText => _lastSpokenText;
 
@@ -47,6 +52,25 @@ class VoiceService {
     required VoidCallback onStopped,
   }) async {
     await stopSpeaking();
+
+    // On Web (especially iPhone Safari where uz-UZ SpeechRecognition fails), use MediaRecorder -> Gemini Audio
+    if (kIsWeb) {
+      final started = await _webRecorder.start();
+      if (started) {
+        _isListening = true;
+        _usingWebRecorder = true;
+        onPartialResult(
+          lang == AppLang.ru
+              ? 'Запись... Нажмите ещё раз чтобы отправить'
+              : lang == AppLang.en
+                  ? 'Recording... Tap again to send'
+                  : 'Yozilmoqda... Tugatish uchun yana bosing',
+        );
+        return true;
+      }
+    }
+
+    _usingWebRecorder = false;
     try {
       if (!_sttInitialized) {
         _sttInitialized = await _stt.initialize(
@@ -87,8 +111,76 @@ class VoiceService {
     }
   }
 
+  Future<String?> stopListeningAndTranscribe({
+    required String geminiApiKey,
+    required AppLang lang,
+  }) async {
+    _isListening = false;
+    if (_usingWebRecorder) {
+      _usingWebRecorder = false;
+      final clip = await _webRecorder.stop();
+      if (clip == null || geminiApiKey.trim().isEmpty) return null;
+      return _transcribeClipWithGemini(clip, geminiApiKey.trim(), lang);
+    }
+    try {
+      await _stt.stop();
+    } catch (_) {}
+    return null;
+  }
+
+  Future<String?> _transcribeClipWithGemini(RecordedAudioClip clip, String apiKey, AppLang lang) async {
+    try {
+      final uri = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey',
+      );
+      final resp = await http
+          .post(
+            uri,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'contents': [
+                {
+                  'role': 'user',
+                  'parts': [
+                    {
+                      'text':
+                          'Transcribe the exact spoken words in this audio (Uzbek, Russian, or English). Return ONLY the transcribed text, nothing else.',
+                    },
+                    {
+                      'inlineData': {
+                        'mimeType': clip.mimeType,
+                        'data': base64Encode(clip.bytes),
+                      },
+                    },
+                  ],
+                }
+              ],
+            }),
+          )
+          .timeout(const Duration(seconds: 20));
+      if (resp.statusCode != 200) return null;
+      final data = jsonDecode(resp.body) as Map<String, dynamic>;
+      final parts = data['candidates']?.firstOrNull?['content']?['parts'] as List?;
+      return parts?.firstOrNull?['text']?.toString().trim();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> playAlarmChime() async {
+    try {
+      final wav = AlarmHelper.buildAlarmWav();
+      await _player.play(BytesSource(wav, mimeType: 'audio/wav'));
+    } catch (_) {}
+  }
+
   Future<void> stopListening() async {
     _isListening = false;
+    if (_usingWebRecorder) {
+      _usingWebRecorder = false;
+      await _webRecorder.stop();
+      return;
+    }
     try {
       await _stt.stop();
     } catch (_) {}

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -29,6 +30,7 @@ class AppState {
   final List<ChatSessionModel> sessions;
   final String activeSessionId;
   final MemoryModel? pendingSensitiveConsent;
+  final ReminderModel? dueAlertReminder;
 
   const AppState({
     this.initialized = false,
@@ -44,6 +46,7 @@ class AppState {
     this.sessions = const [],
     this.activeSessionId = 'default',
     this.pendingSensitiveConsent,
+    this.dueAlertReminder,
   });
 
   ChatSessionModel get activeSession {
@@ -73,6 +76,8 @@ class AppState {
     String? activeSessionId,
     MemoryModel? pendingSensitiveConsent,
     bool clearPendingConsent = false,
+    ReminderModel? dueAlertReminder,
+    bool clearDueAlert = false,
   }) {
     return AppState(
       initialized: initialized ?? this.initialized,
@@ -88,6 +93,7 @@ class AppState {
       sessions: sessions ?? this.sessions,
       activeSessionId: activeSessionId ?? this.activeSessionId,
       pendingSensitiveConsent: clearPendingConsent ? null : (pendingSensitiveConsent ?? this.pendingSensitiveConsent),
+      dueAlertReminder: clearDueAlert ? null : (dueAlertReminder ?? this.dueAlertReminder),
     );
   }
 }
@@ -101,6 +107,7 @@ class AppController extends StateNotifier<AppState> {
   final VoiceService voice;
   final CalendarSyncService calendar;
   final SiriBridgeService siri;
+  Timer? _alarmTimer;
 
   AppController({
     required this.firebase,
@@ -109,6 +116,12 @@ class AppController extends StateNotifier<AppState> {
     required this.calendar,
     required this.siri,
   }) : super(const AppState());
+
+  @override
+  void dispose() {
+    _alarmTimer?.cancel();
+    super.dispose();
+  }
 
   Future<void> bootstrap() async {
     await _loadLocal();
@@ -153,6 +166,54 @@ class AppController extends StateNotifier<AppState> {
       lang: state.settings.primaryLang,
     );
     await _saveLocal();
+    _alarmTimer?.cancel();
+    _alarmTimer = Timer.periodic(const Duration(seconds: 1), (_) => _checkDueReminders());
+  }
+
+  void _checkDueReminders() {
+    if (!state.initialized) return;
+    final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+    ReminderModel? triggered;
+    final updatedList = state.reminders.map((r) {
+      if (triggered == null && r.status == ReminderStatus.active && r.dueAtUtcMs <= nowMs) {
+        final next = r.copyWith(status: ReminderStatus.notified);
+        triggered = next;
+        return next;
+      }
+      return r;
+    }).toList();
+
+    if (triggered != null) {
+      state = state.copyWith(reminders: updatedList, dueAlertReminder: triggered);
+      _saveLocal();
+      voice.playAlarmChime();
+      final msg = triggered!.lang == AppLang.ru
+          ? 'Внимание! Время напоминания: ${triggered!.title}'
+          : triggered!.lang == AppLang.en
+              ? 'Attention! Reminder time: ${triggered!.title}'
+              : 'Diqqat! Eslatma vaqti bo‘ldi: ${triggered!.title}';
+      Future.delayed(const Duration(milliseconds: 1200), () {
+        speakText(msg, triggered!.lang);
+      });
+    }
+  }
+
+  Future<void> dismissDueAlert() async {
+    final cur = state.dueAlertReminder;
+    await voice.stopSpeaking();
+    state = state.copyWith(clearDueAlert: true);
+    if (cur != null) {
+      await completeReminder(cur.id);
+    }
+  }
+
+  Future<void> snoozeDueAlert(Duration delta) async {
+    final cur = state.dueAlertReminder;
+    await voice.stopSpeaking();
+    state = state.copyWith(clearDueAlert: true);
+    if (cur != null) {
+      await postponeReminder(cur.id, delta);
+    }
   }
 
   Future<void> _loadLocal() async {
@@ -208,6 +269,18 @@ class AppController extends StateNotifier<AppState> {
   // ===================== VOICE CONTROLS =====================
   Future<void> toggleListening() async {
     if (state.isListening) {
+      if (voice.isUsingWebRecorder) {
+        state = state.copyWith(isListening: false, isThinking: true, partialTranscript: '');
+        final transcribed = await voice.stopListeningAndTranscribe(
+          geminiApiKey: state.settings.geminiApiKey,
+          lang: state.settings.primaryLang,
+        );
+        state = state.copyWith(isThinking: false);
+        if (transcribed != null && transcribed.trim().isNotEmpty) {
+          await sendUserMessage(transcribed.trim(), speakResponse: true);
+        }
+        return;
+      }
       await voice.stopListening();
       state = state.copyWith(isListening: false, partialTranscript: '');
       return;
