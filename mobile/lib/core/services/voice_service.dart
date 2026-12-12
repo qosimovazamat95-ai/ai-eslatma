@@ -216,6 +216,10 @@ class VoiceService {
   Future<void> playAlarmChime() async {
     try {
       final wav = AlarmHelper.buildAlarmWav();
+      if (kIsWeb) {
+        final ok = await _webRecorder.playWavBytes(wav);
+        if (ok) return;
+      }
       await _player.play(BytesSource(wav, mimeType: 'audio/wav'));
     } catch (_) {}
   }

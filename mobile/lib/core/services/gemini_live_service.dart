@@ -4,16 +4,23 @@ import 'dart:typed_data';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../models/app_models.dart';
 
+typedef LiveToolCallHandler = Future<Map<String, dynamic>> Function(
+  String name,
+  Map<String, dynamic> args,
+);
+
 class GeminiLiveTurnResult {
   final String text;
   final Uint8List? wavAudio;
   final String? userTranscript;
   final bool streamedPlaybackUsed;
+  final List<String> toolSummaries;
   const GeminiLiveTurnResult({
     required this.text,
     this.wavAudio,
     this.userTranscript,
     this.streamedPlaybackUsed = false,
+    this.toolSummaries = const [],
   });
 }
 
@@ -41,8 +48,137 @@ class _WarmedLiveSession {
 class GeminiLiveService {
   static _WarmedLiveSession? _warmed;
 
-  /// Pre-connects and completes `setup` while the user is still speaking,
-  /// removing ~1 second of WebSocket handshake + setup latency at turn end.
+  static final List<Map<String, dynamic>> _toolDeclarations = [
+    {
+      'name': 'create_reminder',
+      'description':
+          'Save a reminder or calendar event/meeting/deadline when the user mentions a task, appointment, alarm, or date/time.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'title': {'type': 'STRING', 'description': 'Short reminder or event title'},
+          'dueIso': {
+            'type': 'STRING',
+            'description': 'Local ISO-8601 datetime YYYY-MM-DDTHH:MM:00 calculated from current local time',
+          },
+          'category': {
+            'type': 'STRING',
+            'enum': ['work', 'family', 'health', 'education', 'finance', 'personal', 'other'],
+          },
+          'recurrence': {
+            'type': 'STRING',
+            'enum': ['none', 'daily', 'weekly', 'monthly', 'yearly'],
+          },
+          'notes': {'type': 'STRING'},
+        },
+        'required': ['title', 'dueIso'],
+      },
+    },
+    {
+      'name': 'manage_reminder',
+      'description': 'Complete, delete, or postpone an existing reminder or calendar event.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'action': {
+            'type': 'STRING',
+            'enum': ['complete', 'delete', 'postpone'],
+          },
+          'titleQuery': {'type': 'STRING', 'description': 'Keywords matching the reminder title'},
+          'postponeMinutes': {'type': 'INTEGER', 'description': 'Minutes to postpone (for postpone action)'},
+        },
+        'required': ['action', 'titleQuery'],
+      },
+    },
+    {
+      'name': 'add_finance_record',
+      'description':
+          'Save income, expense, borrowed money, lent money, debt, or repayment mentioned by the user.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'type': {
+            'type': 'STRING',
+            'enum': ['income', 'expense', 'borrowed', 'lent', 'debt', 'repayment'],
+          },
+          'amount': {'type': 'NUMBER', 'description': 'Amount in UZS (e.g. 200 ming = 200000)'},
+          'title': {'type': 'STRING', 'description': 'Short description'},
+          'person': {'type': 'STRING', 'description': 'Person name if debt/lent/borrowed'},
+        },
+        'required': ['type', 'amount', 'title'],
+      },
+    },
+    {
+      'name': 'delete_finance_record',
+      'description': 'Delete a finance record matching title or person name.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'query': {'type': 'STRING'},
+        },
+        'required': ['query'],
+      },
+    },
+    {
+      'name': 'save_memory',
+      'description':
+          'Save personal long-term memory (facts, work info, family birthdays, preferences, regular schedules).',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'content': {'type': 'STRING', 'description': 'Clear summary of what to remember'},
+          'category': {
+            'type': 'STRING',
+            'enum': ['personal', 'work', 'family', 'dates', 'preferences', 'other'],
+          },
+        },
+        'required': ['content'],
+      },
+    },
+    {
+      'name': 'delete_memory',
+      'description': 'Delete a saved personal memory matching keywords.',
+      'parameters': {
+        'type': 'OBJECT',
+        'properties': {
+          'query': {'type': 'STRING'},
+        },
+        'required': ['query'],
+      },
+    },
+  ];
+
+  static Map<String, dynamic> _buildSetupPayload({
+    required String systemContext,
+    required String voiceStyle,
+  }) {
+    final voiceName = voiceStyle == 'male' ? 'Orus' : 'Aoede';
+    return {
+      'setup': {
+        'model': 'models/gemini-3.8-live',
+        'generationConfig': {
+          'responseModalities': ['AUDIO'],
+          'speechConfig': {
+            'voiceConfig': {
+              'prebuiltVoiceConfig': {'voiceName': voiceName},
+            },
+          },
+        },
+        'inputAudioTranscription': {},
+        'outputAudioTranscription': {},
+        'systemInstruction': {
+          'parts': [
+            {'text': systemContext}
+          ],
+        },
+        'tools': [
+          {'functionDeclarations': _toolDeclarations},
+        ],
+      },
+    };
+  }
+
+  /// Pre-connects and completes `setup` while the user is still speaking.
   static void warmSession({
     required String apiKey,
     required String systemContext,
@@ -93,27 +229,10 @@ class GeminiLiveService {
 
       channel.ready.then((_) {
         if (!identical(_warmed, session)) return;
-        final voiceName = voiceStyle == 'male' ? 'Orus' : 'Aoede';
-        channel.sink.add(jsonEncode({
-          'setup': {
-            'model': 'models/gemini-3.8-live',
-            'generationConfig': {
-              'responseModalities': ['AUDIO'],
-              'speechConfig': {
-                'voiceConfig': {
-                  'prebuiltVoiceConfig': {'voiceName': voiceName},
-                },
-              },
-            },
-            'inputAudioTranscription': {},
-            'outputAudioTranscription': {},
-            'systemInstruction': {
-              'parts': [
-                {'text': systemContext}
-              ],
-            },
-          },
-        }));
+        channel.sink.add(jsonEncode(_buildSetupPayload(
+          systemContext: systemContext,
+          voiceStyle: voiceStyle,
+        )));
       }).catchError((_) {
         if (!setupReady.isCompleted) setupReady.completeError('ready_err');
       });
@@ -127,6 +246,7 @@ class GeminiLiveService {
     required AppLang lang,
     required String voiceStyle,
     void Function(Uint8List pcm24kChunk)? onPcmChunk,
+    LiveToolCallHandler? onToolCall,
   }) {
     return _runSocketTurn(
       apiKey: apiKey,
@@ -136,6 +256,7 @@ class GeminiLiveService {
       systemContext: systemContext,
       voiceStyle: voiceStyle,
       onPcmChunk: onPcmChunk,
+      onToolCall: onToolCall,
     );
   }
 
@@ -146,6 +267,7 @@ class GeminiLiveService {
     required AppLang lang,
     required String voiceStyle,
     void Function(Uint8List pcm24kChunk)? onPcmChunk,
+    LiveToolCallHandler? onToolCall,
   }) {
     return _runSocketTurn(
       apiKey: apiKey,
@@ -160,6 +282,7 @@ class GeminiLiveService {
       systemContext: systemContext,
       voiceStyle: voiceStyle,
       onPcmChunk: onPcmChunk,
+      onToolCall: onToolCall,
     );
   }
 
@@ -169,6 +292,7 @@ class GeminiLiveService {
     required String systemContext,
     required String voiceStyle,
     void Function(Uint8List pcm24kChunk)? onPcmChunk,
+    LiveToolCallHandler? onToolCall,
   }) async {
     WebSocketChannel? channel;
     StreamSubscription? sub;
@@ -208,10 +332,10 @@ class GeminiLiveService {
       }
 
       final activeChannel = channel;
-      final voiceName = voiceStyle == 'male' ? 'Orus' : 'Aoede';
       final pcmChunks = <int>[];
       final textBuf = StringBuffer();
       final inTextBuf = StringBuffer();
+      final toolSummaries = <String>[];
       bool streamedAny = false;
 
       void sendTurn() {
@@ -236,7 +360,7 @@ class GeminiLiveService {
         if (!streamedAny && pcmChunks.isNotEmpty) {
           wav = _wrapPcmAsWav(Uint8List.fromList(pcmChunks), sampleRate: 24000);
         }
-        if (txt.isEmpty && wav == null && !streamedAny) {
+        if (txt.isEmpty && wav == null && !streamedAny && toolSummaries.isEmpty) {
           completer.complete(null);
         } else {
           completer.complete(GeminiLiveTurnResult(
@@ -244,12 +368,13 @@ class GeminiLiveService {
             wavAudio: wav,
             userTranscript: inTxt.isEmpty ? null : inTxt,
             streamedPlaybackUsed: streamedAny,
+            toolSummaries: List.unmodifiable(toolSummaries),
           ));
         }
       }
 
       sub = stream.listen(
-        (raw) {
+        (raw) async {
           try {
             String jsonStr;
             if (raw is String) {
@@ -264,6 +389,32 @@ class GeminiLiveService {
             if (msg['setupComplete'] != null && !alreadySetup) {
               alreadySetup = true;
               sendTurn();
+            }
+
+            final toolCall = msg['toolCall'] as Map<String, dynamic>?;
+            if (toolCall != null) {
+              final calls = (toolCall['functionCalls'] as List?) ?? [];
+              final responses = <Map<String, dynamic>>[];
+              for (final fc in calls) {
+                if (fc is! Map) continue;
+                final id = fc['id']?.toString() ?? '';
+                final name = fc['name']?.toString() ?? '';
+                final args = (fc['args'] is Map)
+                    ? Map<String, dynamic>.from(fc['args'] as Map)
+                    : <String, dynamic>{};
+                Map<String, dynamic> res = {'ok': true};
+                if (onToolCall != null) {
+                  res = await onToolCall(name, args);
+                  final summary = res['summary']?.toString() ?? '';
+                  if (summary.isNotEmpty) toolSummaries.add(summary);
+                }
+                responses.add({'id': id, 'name': name, 'response': res});
+              }
+              if (responses.isNotEmpty) {
+                activeChannel.sink.add(jsonEncode({
+                  'toolResponse': {'functionResponses': responses},
+                }));
+              }
             }
 
             final sc = msg['serverContent'] as Map<String, dynamic>?;
@@ -310,26 +461,10 @@ class GeminiLiveService {
       if (alreadySetup) {
         sendTurn();
       } else {
-        activeChannel.sink.add(jsonEncode({
-          'setup': {
-            'model': 'models/gemini-3.8-live',
-            'generationConfig': {
-              'responseModalities': ['AUDIO'],
-              'speechConfig': {
-                'voiceConfig': {
-                  'prebuiltVoiceConfig': {'voiceName': voiceName},
-                },
-              },
-            },
-            'inputAudioTranscription': {},
-            'outputAudioTranscription': {},
-            'systemInstruction': {
-              'parts': [
-                {'text': systemContext}
-              ],
-            },
-          },
-        }));
+        activeChannel.sink.add(jsonEncode(_buildSetupPayload(
+          systemContext: systemContext,
+          voiceStyle: voiceStyle,
+        )));
       }
 
       return await completer.future.timeout(

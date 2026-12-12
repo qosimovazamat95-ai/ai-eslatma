@@ -323,6 +323,46 @@ class AppController extends StateNotifier<AppState> {
               lang: msgLang,
               createdAtMs: DateTime.now().toUtc().millisecondsSinceEpoch,
             ));
+          } else if (liveResult.toolSummaries.isNotEmpty) {
+            final confirmText = liveResult.toolSummaries.join('. ');
+            final confirmRes = await _callGeminiLiveTurn(
+              apiKey: apiKey,
+              userText:
+                  'Quyidagi amal bajarildi: $confirmText. Foydalanuvchiga 1 ta qisqa chiroyli gap bilan ovozda tasdiqla.',
+              lang: msgLang,
+              onPcmChunk: canStreamAudio
+                  ? (pcm) => voice.enqueueWebAudioPcmChunk(pcm, state.settings.voiceSpeed)
+                  : null,
+            );
+            final finalConfirm = (confirmRes?.text ?? '').trim().isNotEmpty
+                ? confirmRes!.text.trim()
+                : confirmText;
+            _appendMessage(ChatMessageModel(
+              id: _uuid.v4(),
+              role: 'assistant',
+              text: finalConfirm,
+              lang: msgLang,
+              createdAtMs: DateTime.now().toUtc().millisecondsSinceEpoch,
+            ));
+            await _saveLocal();
+            if (confirmRes != null && confirmRes.streamedPlaybackUsed) {
+              voice.finishWebAudioStream(
+                textForRepeat: finalConfirm,
+                lang: msgLang,
+                onComplete: () => state = state.copyWith(isSpeaking: false),
+              );
+              return;
+            } else if (confirmRes?.wavAudio != null) {
+              await voice.playWavBytes(
+                wavBytes: confirmRes!.wavAudio!,
+                textForRepeat: finalConfirm,
+                lang: msgLang,
+                settings: state.settings,
+                onStart: () => state = state.copyWith(isSpeaking: true),
+                onComplete: () => state = state.copyWith(isSpeaking: false),
+              );
+              return;
+            }
           }
           await _saveLocal();
           if (liveResult.streamedPlaybackUsed) {
@@ -601,14 +641,142 @@ class AppController extends StateNotifier<AppState> {
         .map((r) => '${r.title} (${DateFormat('dd.MM HH:mm').format(DateTime.fromMillisecondsSinceEpoch(r.dueAtUtcMs, isUtc: true).toLocal())})')
         .join('; ');
     final mems = state.memories.take(6).map((m) => m.content).join('; ');
+    final nowLocal = DateFormat('yyyy-MM-dd HH:mm').format(DateTime.now());
 
     return 'You are AI Eslatma, an intelligent, eloquent personal AI assistant. '
+        'Current local time: $nowLocal (${state.settings.timezone}). '
         'Speak and reason in Uzbek like a seasoned journalist and charismatic orator (notiq va jurnalist): clear, confident, rich literary Uzbek, expressive, yet warm. '
         'Be brisk and concise: reply in 1-2 crisp sentences unless detailed explanation is asked. '
+        'Whenever the user asks to save, complete, postpone, or delete a reminder, calendar event, finance transaction (income/expense/debt/lent/borrowed), or personal memory, ALWAYS call the matching tool (create_reminder, manage_reminder, add_finance_record, delete_finance_record, save_memory, delete_memory). '
         'Always reply in ${lang == AppLang.ru ? 'Russian' : lang == AppLang.en ? 'English' : 'Uzbek'}. '
         'Never invent saved items. Actual stored reminders: [${activeRems.isEmpty ? 'none' : activeRems}]. '
         'Balance: ${LocalAssistantEngine.formatMoney(summary.availableBalance)}. '
         'Saved memories: [${mems.isEmpty ? 'none' : mems}].';
+  }
+
+  Future<Map<String, dynamic>> _executeAssistantTool(
+    String name,
+    Map<String, dynamic> args,
+    AppLang lang,
+  ) async {
+    final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+    try {
+      switch (name) {
+        case 'create_reminder':
+          final title = (args['title']?.toString() ?? '').trim();
+          final dueIso = (args['dueIso']?.toString() ?? '').trim();
+          if (title.isEmpty) return {'ok': false, 'error': 'empty title'};
+          final parsedLocal = DateTime.tryParse(dueIso) ?? DateTime.now().add(const Duration(minutes: 15));
+          final dueUtcMs = parsedLocal.toUtc().millisecondsSinceEpoch;
+          final catStr = (args['category']?.toString() ?? 'personal').toLowerCase();
+          final repStr = (args['recurrence']?.toString() ?? 'none').toLowerCase();
+          final cat = ReminderCategory.values.firstWhere(
+            (e) => e.name == catStr,
+            orElse: () => ReminderCategory.personal,
+          );
+          final rep = RepeatRule.values.firstWhere(
+            (e) => e.name == repStr,
+            orElse: () => RepeatRule.none,
+          );
+          final rem = ReminderModel(
+            id: _uuid.v4(),
+            title: title,
+            notes: args['notes']?.toString() ?? '',
+            dueAtUtcMs: dueUtcMs,
+            timezone: state.settings.timezone,
+            repeat: rep,
+            category: cat,
+            lang: lang,
+            createdAtMs: nowMs,
+            updatedAtMs: nowMs,
+          );
+          await addReminder(rem);
+          final formatted = DateFormat('dd.MM HH:mm').format(parsedLocal);
+          return {'ok': true, 'summary': '$formatted ga "$title" eslatmasi saqlandi'};
+
+        case 'manage_reminder':
+          final action = (args['action']?.toString() ?? '').toLowerCase();
+          final query = (args['titleQuery']?.toString() ?? '').toLowerCase().trim();
+          final match = state.reminders.where((r) => r.title.toLowerCase().contains(query)).firstOrNull ??
+              state.reminders.where((r) => r.status != ReminderStatus.completed).firstOrNull;
+          if (match == null) return {'ok': false, 'summary': 'Mos eslatma topilmadi'};
+          if (action == 'delete') {
+            await deleteReminder(match.id);
+            return {'ok': true, 'summary': '"${match.title}" eslatmasi o‘chirildi'};
+          } else if (action == 'postpone') {
+            final mins = (args['postponeMinutes'] as num?)?.toInt() ?? 15;
+            await postponeReminder(match.id, Duration(minutes: mins));
+            return {'ok': true, 'summary': '"${match.title}" $mins daqiqaga kechiktirildi'};
+          } else {
+            await completeReminder(match.id);
+            return {'ok': true, 'summary': '"${match.title}" bajarildi deb belgilandi'};
+          }
+
+        case 'add_finance_record':
+          final typeStr = (args['type']?.toString() ?? 'expense').toLowerCase();
+          final amount = (args['amount'] as num?)?.toDouble() ?? 0;
+          final title = (args['title']?.toString() ?? 'Moliya').trim();
+          final person = args['person']?.toString();
+          if (amount <= 0) return {'ok': false, 'error': 'invalid amount'};
+          final fType = switch (typeStr) {
+            'income' => FinanceType.income,
+            'lent' => FinanceType.lent,
+            'borrowed' => FinanceType.borrowed,
+            'debt' => FinanceType.payable,
+            'repayment' => FinanceType.repayment,
+            _ => FinanceType.expense,
+          };
+          final rec = FinanceModel(
+            id: _uuid.v4(),
+            type: fType,
+            amount: amount,
+            counterparty: person,
+            description: title,
+            occurredAtMs: nowMs,
+          );
+          await addFinanceRecord(rec);
+          return {'ok': true, 'summary': '${LocalAssistantEngine.formatMoney(amount)} ($title) moliya bo‘limiga saqlandi'};
+
+        case 'delete_finance_record':
+          final query = (args['query']?.toString() ?? '').toLowerCase().trim();
+          final match = state.financeRecords
+              .where((f) =>
+                  f.description.toLowerCase().contains(query) ||
+                  (f.counterparty ?? '').toLowerCase().contains(query))
+              .firstOrNull;
+          if (match == null) return {'ok': false, 'summary': 'Moliya yozuvi topilmadi'};
+          await deleteFinanceRecord(match.id);
+          return {'ok': true, 'summary': '"${match.description}" moliya yozuvi o‘chirildi'};
+
+        case 'save_memory':
+          final content = (args['content']?.toString() ?? '').trim();
+          if (content.isEmpty) return {'ok': false, 'error': 'empty memory'};
+          final catStr = (args['category']?.toString() ?? 'preferences').toLowerCase();
+          final mCat = MemoryCategory.values.firstWhere(
+            (e) => e.name == catStr,
+            orElse: () => MemoryCategory.preferences,
+          );
+          final mem = MemoryModel(
+            id: _uuid.v4(),
+            category: mCat,
+            content: content,
+            createdAtMs: nowMs,
+            updatedAtMs: nowMs,
+          );
+          await addMemory(mem);
+          return {'ok': true, 'summary': '"$content" xotiraga saqlandi'};
+
+        case 'delete_memory':
+          final query = (args['query']?.toString() ?? '').toLowerCase().trim();
+          final match = state.memories.where((m) => m.content.toLowerCase().contains(query)).firstOrNull;
+          if (match == null) return {'ok': false, 'summary': 'Xotira yozuvi topilmadi'};
+          await deleteMemory(match.id);
+          return {'ok': true, 'summary': 'Xotira yozuvi o‘chirildi'};
+      }
+    } catch (e) {
+      return {'ok': false, 'error': e.toString()};
+    }
+    return {'ok': false, 'error': 'unknown tool'};
   }
 
   Future<GeminiLiveTurnResult?> _callGeminiLiveAudioTurn({
@@ -624,6 +792,7 @@ class AppController extends StateNotifier<AppState> {
       lang: lang,
       voiceStyle: state.settings.voiceStyle,
       onPcmChunk: onPcmChunk,
+      onToolCall: (name, args) => _executeAssistantTool(name, args, lang),
     );
   }
 
@@ -640,6 +809,7 @@ class AppController extends StateNotifier<AppState> {
       lang: lang,
       voiceStyle: state.settings.voiceStyle,
       onPcmChunk: onPcmChunk,
+      onToolCall: (name, args) => _executeAssistantTool(name, args, lang),
     );
   }
 
