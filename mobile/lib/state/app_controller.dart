@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
@@ -278,10 +278,24 @@ class AppController extends StateNotifier<AppState> {
           return;
         }
         final lang = state.settings.primaryLang;
+        final canStreamAudio = kIsWeb && !state.settings.muted;
+        if (canStreamAudio) {
+          voice.startWebAudioStream();
+        }
+        bool firstChunkMarkedSpeaking = false;
         final liveResult = await _callGeminiLiveAudioTurn(
           apiKey: apiKey,
           pcm16kBytes: clip.bytes,
           lang: lang,
+          onPcmChunk: canStreamAudio
+              ? (pcm) {
+                  if (!firstChunkMarkedSpeaking) {
+                    firstChunkMarkedSpeaking = true;
+                    state = state.copyWith(isThinking: false, isSpeaking: true);
+                  }
+                  voice.enqueueWebAudioPcmChunk(pcm, state.settings.voiceSpeed);
+                }
+              : null,
         );
         state = state.copyWith(isThinking: false);
         if (liveResult != null) {
@@ -311,7 +325,18 @@ class AppController extends StateNotifier<AppState> {
             ));
           }
           await _saveLocal();
-          if (liveResult.wavAudio != null && liveResult.wavAudio!.isNotEmpty) {
+          if (liveResult.streamedPlaybackUsed) {
+            voice.finishWebAudioStream(
+              textForRepeat: replyText,
+              lang: msgLang,
+              onComplete: () {
+                state = state.copyWith(isSpeaking: false);
+                if (state.settings.continuousListening && !state.isListening) {
+                  toggleListening();
+                }
+              },
+            );
+          } else if (liveResult.wavAudio != null && liveResult.wavAudio!.isNotEmpty) {
             await voice.playWavBytes(
               wavBytes: liveResult.wavAudio!,
               textForRepeat: replyText,
@@ -328,6 +353,10 @@ class AppController extends StateNotifier<AppState> {
           } else if (replyText.isNotEmpty) {
             await speakText(replyText, msgLang);
           }
+        } else if (canStreamAudio) {
+          voice.finishWebAudioStream(textForRepeat: '', lang: lang, onComplete: () {
+            state = state.copyWith(isSpeaking: false);
+          });
         }
         return;
       }
@@ -341,6 +370,13 @@ class AppController extends StateNotifier<AppState> {
     }
 
     state = state.copyWith(isListening: true, partialTranscript: '');
+    if (kIsWeb && state.settings.geminiApiKey.trim().isNotEmpty) {
+      GeminiLiveService.warmSession(
+        apiKey: state.settings.geminiApiKey.trim(),
+        systemContext: _buildLiveSystemPrompt(state.settings.primaryLang),
+        voiceStyle: state.settings.voiceStyle,
+      );
+    }
     final ok = await voice.startListening(
       lang: state.settings.primaryLang,
       onPartialResult: (partial) {
@@ -436,26 +472,58 @@ class AppController extends StateNotifier<AppState> {
     if (replyText.isEmpty && state.settings.geminiApiKey.trim().isNotEmpty) {
       // Execute deterministic local reminder/finance/memory action silently so DB stays accurate
       final localActionRes = await _handleLocally(text, msgLang, conversationalFallback: false);
+      final canStreamAudio = speakResponse && kIsWeb && !state.settings.muted;
+      if (canStreamAudio) {
+        voice.startWebAudioStream();
+      }
+      bool streamedSpeakingStarted = false;
       final liveRes = await _callGeminiLiveTurn(
         apiKey: state.settings.geminiApiKey.trim(),
         userText: localActionRes.isNotEmpty
             ? '$text\n[System note: action already saved in database: $localActionRes. Confirm this naturally to the user.]'
             : text,
         lang: msgLang,
+        onPcmChunk: canStreamAudio
+            ? (pcm) {
+                if (!streamedSpeakingStarted) {
+                  streamedSpeakingStarted = true;
+                  state = state.copyWith(isThinking: false, isSpeaking: true);
+                }
+                voice.enqueueWebAudioPcmChunk(pcm, state.settings.voiceSpeed);
+              }
+            : null,
       );
-      if (liveRes != null && liveRes.text.isNotEmpty) {
+      if (liveRes != null && (liveRes.text.isNotEmpty || liveRes.streamedPlaybackUsed)) {
         replyText = liveRes.text;
         preSynthesizedWav = liveRes.wavAudio;
-      } else if (localActionRes.isNotEmpty) {
-        replyText = localActionRes;
+        if (liveRes.streamedPlaybackUsed) {
+          voice.finishWebAudioStream(
+            textForRepeat: replyText,
+            lang: msgLang,
+            onComplete: () {
+              state = state.copyWith(isSpeaking: false);
+              if (state.settings.continuousListening && !state.isListening) {
+                toggleListening();
+              }
+            },
+          );
+          speakResponse = false;
+        }
       } else {
-        final geminiReply = await _callDirectGeminiChat(
-          apiKey: state.settings.geminiApiKey.trim(),
-          userText: text,
-          lang: msgLang,
-        );
-        if (geminiReply != null && geminiReply.isNotEmpty) {
-          replyText = geminiReply;
+        if (canStreamAudio) {
+          voice.finishWebAudioStream(textForRepeat: '', lang: msgLang, onComplete: () {});
+        }
+        if (localActionRes.isNotEmpty) {
+          replyText = localActionRes;
+        } else {
+          final geminiReply = await _callDirectGeminiChat(
+            apiKey: state.settings.geminiApiKey.trim(),
+            userText: text,
+            lang: msgLang,
+          );
+          if (geminiReply != null && geminiReply.isNotEmpty) {
+            replyText = geminiReply;
+          }
         }
       }
     }
@@ -535,7 +603,8 @@ class AppController extends StateNotifier<AppState> {
     final mems = state.memories.take(6).map((m) => m.content).join('; ');
 
     return 'You are AI Eslatma, an intelligent, eloquent personal AI assistant. '
-        'Speak and reason in Uzbek like a seasoned journalist and charismatic orator (notiq va jurnalist): clear, confident, rich literary Uzbek, expressive, yet concise and warm. '
+        'Speak and reason in Uzbek like a seasoned journalist and charismatic orator (notiq va jurnalist): clear, confident, rich literary Uzbek, expressive, yet warm. '
+        'Be brisk and concise: reply in 1-2 crisp sentences unless detailed explanation is asked. '
         'Always reply in ${lang == AppLang.ru ? 'Russian' : lang == AppLang.en ? 'English' : 'Uzbek'}. '
         'Never invent saved items. Actual stored reminders: [${activeRems.isEmpty ? 'none' : activeRems}]. '
         'Balance: ${LocalAssistantEngine.formatMoney(summary.availableBalance)}. '
@@ -546,6 +615,7 @@ class AppController extends StateNotifier<AppState> {
     required String apiKey,
     required Uint8List pcm16kBytes,
     required AppLang lang,
+    void Function(Uint8List pcm24kChunk)? onPcmChunk,
   }) async {
     return GeminiLiveService.runLiveAudioTurn(
       apiKey: apiKey,
@@ -553,6 +623,7 @@ class AppController extends StateNotifier<AppState> {
       systemContext: _buildLiveSystemPrompt(lang),
       lang: lang,
       voiceStyle: state.settings.voiceStyle,
+      onPcmChunk: onPcmChunk,
     );
   }
 
@@ -560,6 +631,7 @@ class AppController extends StateNotifier<AppState> {
     required String apiKey,
     required String userText,
     required AppLang lang,
+    void Function(Uint8List pcm24kChunk)? onPcmChunk,
   }) async {
     return GeminiLiveService.runLiveTurn(
       apiKey: apiKey,
@@ -567,6 +639,7 @@ class AppController extends StateNotifier<AppState> {
       systemContext: _buildLiveSystemPrompt(lang),
       lang: lang,
       voiceStyle: state.settings.voiceStyle,
+      onPcmChunk: onPcmChunk,
     );
   }
 

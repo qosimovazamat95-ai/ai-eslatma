@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:js_interop';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:web/web.dart' as web;
 
@@ -16,6 +17,11 @@ class WebAudioRecorder {
   web.ScriptProcessorNode? _processorNode;
   web.GainNode? _silentGain;
   web.AudioBufferSourceNode? _activePlayback;
+
+  final List<web.AudioBufferSourceNode> _streamSources = [];
+  double _nextStreamTime = 0;
+  bool _streamFinished = false;
+  VoidCallback? _onStreamEnded;
 
   final List<int> _pcmBytes = [];
   bool _recording = false;
@@ -94,7 +100,7 @@ class WebAudioRecorder {
 
   Future<RecordedAudioClip?> stop() async {
     _recording = false;
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await Future<void>.delayed(const Duration(milliseconds: 30));
     final bytes = Uint8List.fromList(_pcmBytes);
     _pcmBytes.clear();
     _cleanupRecording();
@@ -102,6 +108,62 @@ class WebAudioRecorder {
       return null;
     }
     return RecordedAudioClip(bytes, 'audio/pcm;rate=16000');
+  }
+
+  void startPcmStream() {
+    stopPlayback();
+    final ctx = _ensureAudioContext();
+    _nextStreamTime = ctx.currentTime + 0.02;
+    _streamFinished = false;
+    _onStreamEnded = null;
+  }
+
+  void enqueuePcmChunk(
+    Uint8List pcmBytes, {
+    int sampleRate = 24000,
+    double playbackRate = 1.0,
+  }) {
+    if (pcmBytes.length < 2) return;
+    try {
+      final ctx = _ensureAudioContext();
+      final numSamples = pcmBytes.length ~/ 2;
+      final floats = Float32List(numSamples);
+      final bd = ByteData.sublistView(pcmBytes);
+      for (int i = 0; i < numSamples; i++) {
+        floats[i] = bd.getInt16(i * 2, Endian.little) / 32768.0;
+      }
+      final buf = ctx.createBuffer(1, numSamples, sampleRate);
+      buf.copyToChannel(floats.toJS, 0);
+
+      final src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.playbackRate.value = playbackRate;
+      src.connect(ctx.destination);
+
+      final startAt = math.max(ctx.currentTime + 0.015, _nextStreamTime);
+      _nextStreamTime = startAt + (buf.duration / playbackRate);
+      _streamSources.add(src);
+
+      src.onended = ((web.Event _) {
+        _streamSources.remove(src);
+        if (_streamFinished && _streamSources.isEmpty) {
+          final cb = _onStreamEnded;
+          _onStreamEnded = null;
+          cb?.call();
+        }
+      }).toJS;
+
+      src.start(startAt);
+    } catch (_) {}
+  }
+
+  void finishPcmStream({VoidCallback? onAllEnded}) {
+    _streamFinished = true;
+    if (_streamSources.isEmpty) {
+      onAllEnded?.call();
+    } else {
+      _onStreamEnded = onAllEnded;
+    }
   }
 
   Future<bool> playWavBytes(
@@ -133,6 +195,17 @@ class WebAudioRecorder {
   }
 
   void stopPlayback() {
+    _streamFinished = false;
+    _onStreamEnded = null;
+    for (final src in List<web.AudioBufferSourceNode>.from(_streamSources)) {
+      try {
+        src.stop(0);
+      } catch (_) {}
+      try {
+        src.disconnect();
+      } catch (_) {}
+    }
+    _streamSources.clear();
     try {
       _activePlayback?.stop(0);
     } catch (_) {}

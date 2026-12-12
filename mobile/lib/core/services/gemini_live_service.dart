@@ -8,20 +8,125 @@ class GeminiLiveTurnResult {
   final String text;
   final Uint8List? wavAudio;
   final String? userTranscript;
+  final bool streamedPlaybackUsed;
   const GeminiLiveTurnResult({
     required this.text,
     this.wavAudio,
     this.userTranscript,
+    this.streamedPlaybackUsed = false,
   });
 }
 
+class _WarmedLiveSession {
+  final WebSocketChannel channel;
+  final Stream<dynamic> stream;
+  final Completer<void> setupReady;
+  final String voiceStyle;
+  final DateTime createdAt;
+
+  _WarmedLiveSession({
+    required this.channel,
+    required this.stream,
+    required this.setupReady,
+    required this.voiceStyle,
+  }) : createdAt = DateTime.now();
+
+  void dispose() {
+    try {
+      channel.sink.close();
+    } catch (_) {}
+  }
+}
+
 class GeminiLiveService {
+  static _WarmedLiveSession? _warmed;
+
+  /// Pre-connects and completes `setup` while the user is still speaking,
+  /// removing ~1 second of WebSocket handshake + setup latency at turn end.
+  static void warmSession({
+    required String apiKey,
+    required String systemContext,
+    required String voiceStyle,
+  }) {
+    final key = apiKey.trim();
+    if (key.isEmpty) return;
+    _warmed?.dispose();
+    _warmed = null;
+
+    try {
+      final uri = Uri.parse(
+        'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$key',
+      );
+      final channel = WebSocketChannel.connect(uri);
+      final stream = channel.stream.asBroadcastStream();
+      final setupReady = Completer<void>();
+      final session = _WarmedLiveSession(
+        channel: channel,
+        stream: stream,
+        setupReady: setupReady,
+        voiceStyle: voiceStyle,
+      );
+      _warmed = session;
+
+      late final StreamSubscription sub;
+      sub = stream.listen(
+        (raw) {
+          try {
+            final jsonStr = raw is String ? raw : (raw is List<int> ? utf8.decode(raw) : '');
+            if (jsonStr.isEmpty) return;
+            final msg = jsonDecode(jsonStr) as Map<String, dynamic>;
+            if (msg['setupComplete'] != null && !setupReady.isCompleted) {
+              setupReady.complete();
+              sub.cancel();
+            }
+          } catch (_) {}
+        },
+        onError: (_) {
+          if (!setupReady.isCompleted) setupReady.completeError('ws_err');
+          sub.cancel();
+        },
+        onDone: () {
+          if (!setupReady.isCompleted) setupReady.completeError('ws_done');
+          sub.cancel();
+        },
+      );
+
+      channel.ready.then((_) {
+        if (!identical(_warmed, session)) return;
+        final voiceName = voiceStyle == 'male' ? 'Orus' : 'Aoede';
+        channel.sink.add(jsonEncode({
+          'setup': {
+            'model': 'models/gemini-3.8-live',
+            'generationConfig': {
+              'responseModalities': ['AUDIO'],
+              'speechConfig': {
+                'voiceConfig': {
+                  'prebuiltVoiceConfig': {'voiceName': voiceName},
+                },
+              },
+            },
+            'inputAudioTranscription': {},
+            'outputAudioTranscription': {},
+            'systemInstruction': {
+              'parts': [
+                {'text': systemContext}
+              ],
+            },
+          },
+        }));
+      }).catchError((_) {
+        if (!setupReady.isCompleted) setupReady.completeError('ready_err');
+      });
+    } catch (_) {}
+  }
+
   static Future<GeminiLiveTurnResult?> runLiveTurn({
     required String apiKey,
     required String userText,
     required String systemContext,
     required AppLang lang,
     required String voiceStyle,
+    void Function(Uint8List pcm24kChunk)? onPcmChunk,
   }) {
     return _runSocketTurn(
       apiKey: apiKey,
@@ -30,6 +135,7 @@ class GeminiLiveService {
       ],
       systemContext: systemContext,
       voiceStyle: voiceStyle,
+      onPcmChunk: onPcmChunk,
     );
   }
 
@@ -39,6 +145,7 @@ class GeminiLiveService {
     required String systemContext,
     required AppLang lang,
     required String voiceStyle,
+    void Function(Uint8List pcm24kChunk)? onPcmChunk,
   }) {
     return _runSocketTurn(
       apiKey: apiKey,
@@ -52,6 +159,7 @@ class GeminiLiveService {
       ],
       systemContext: systemContext,
       voiceStyle: voiceStyle,
+      onPcmChunk: onPcmChunk,
     );
   }
 
@@ -60,45 +168,88 @@ class GeminiLiveService {
     required List<Map<String, dynamic>> parts,
     required String systemContext,
     required String voiceStyle,
+    void Function(Uint8List pcm24kChunk)? onPcmChunk,
   }) async {
     WebSocketChannel? channel;
     StreamSubscription? sub;
     final completer = Completer<GeminiLiveTurnResult?>();
 
     try {
-      final uri = Uri.parse(
-        'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${apiKey.trim()}',
-      );
-      channel = WebSocketChannel.connect(uri);
-      await channel.ready;
+      final warmed = _warmed;
+      _warmed = null;
+      final canReuseWarmed = warmed != null &&
+          warmed.voiceStyle == voiceStyle &&
+          DateTime.now().difference(warmed.createdAt).inSeconds < 25;
 
+      late final Stream<dynamic> stream;
+      bool alreadySetup = false;
+
+      if (canReuseWarmed) {
+        channel = warmed.channel;
+        stream = warmed.stream;
+        try {
+          await warmed.setupReady.future.timeout(const Duration(seconds: 4));
+          alreadySetup = true;
+        } catch (_) {
+          warmed.dispose();
+          channel = null;
+        }
+      } else {
+        warmed?.dispose();
+      }
+
+      if (channel == null) {
+        final uri = Uri.parse(
+          'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${apiKey.trim()}',
+        );
+        channel = WebSocketChannel.connect(uri);
+        await channel.ready;
+        stream = channel.stream;
+      }
+
+      final activeChannel = channel;
       final voiceName = voiceStyle == 'male' ? 'Orus' : 'Aoede';
       final pcmChunks = <int>[];
       final textBuf = StringBuffer();
       final inTextBuf = StringBuffer();
-      bool setupSent = false;
+      bool streamedAny = false;
+
+      void sendTurn() {
+        activeChannel.sink.add(jsonEncode({
+          'clientContent': {
+            'turns': [
+              {
+                'role': 'user',
+                'parts': parts,
+              }
+            ],
+            'turnComplete': true,
+          },
+        }));
+      }
 
       void finish() {
         if (completer.isCompleted) return;
         final txt = textBuf.toString().trim();
         final inTxt = inTextBuf.toString().trim();
         Uint8List? wav;
-        if (pcmChunks.isNotEmpty) {
+        if (!streamedAny && pcmChunks.isNotEmpty) {
           wav = _wrapPcmAsWav(Uint8List.fromList(pcmChunks), sampleRate: 24000);
         }
-        if (txt.isEmpty && wav == null) {
+        if (txt.isEmpty && wav == null && !streamedAny) {
           completer.complete(null);
         } else {
           completer.complete(GeminiLiveTurnResult(
             text: txt,
             wavAudio: wav,
             userTranscript: inTxt.isEmpty ? null : inTxt,
+            streamedPlaybackUsed: streamedAny,
           ));
         }
       }
 
-      sub = channel.stream.listen(
-        (raw) async {
+      sub = stream.listen(
+        (raw) {
           try {
             String jsonStr;
             if (raw is String) {
@@ -110,18 +261,9 @@ class GeminiLiveService {
             }
             final msg = jsonDecode(jsonStr) as Map<String, dynamic>;
 
-            if (msg['setupComplete'] != null) {
-              channel?.sink.add(jsonEncode({
-                'clientContent': {
-                  'turns': [
-                    {
-                      'role': 'user',
-                      'parts': parts,
-                    }
-                  ],
-                  'turnComplete': true,
-                },
-              }));
+            if (msg['setupComplete'] != null && !alreadySetup) {
+              alreadySetup = true;
+              sendTurn();
             }
 
             final sc = msg['serverContent'] as Map<String, dynamic>?;
@@ -135,7 +277,13 @@ class GeminiLiveService {
                 }
                 final inline = p['inlineData'] as Map?;
                 if (inline != null && inline['data'] != null) {
-                  pcmChunks.addAll(base64Decode(inline['data'].toString()));
+                  final decoded = base64Decode(inline['data'].toString());
+                  if (onPcmChunk != null && decoded.isNotEmpty) {
+                    streamedAny = true;
+                    onPcmChunk(decoded);
+                  } else {
+                    pcmChunks.addAll(decoded);
+                  }
                 }
               }
 
@@ -159,9 +307,10 @@ class GeminiLiveService {
         onDone: () => finish(),
       );
 
-      if (!setupSent) {
-        setupSent = true;
-        channel.sink.add(jsonEncode({
+      if (alreadySetup) {
+        sendTurn();
+      } else {
+        activeChannel.sink.add(jsonEncode({
           'setup': {
             'model': 'models/gemini-3.8-live',
             'generationConfig': {
@@ -184,7 +333,7 @@ class GeminiLiveService {
       }
 
       return await completer.future.timeout(
-        const Duration(seconds: 25),
+        const Duration(seconds: 12),
         onTimeout: () {
           finish();
           return completer.isCompleted ? completer.future : Future.value(null);

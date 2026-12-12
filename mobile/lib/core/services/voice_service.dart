@@ -117,6 +117,37 @@ class VoiceService {
     }
   }
 
+  void startWebAudioStream() {
+    if (kIsWeb) {
+      _isSpeaking = true;
+      _webRecorder.startPcmStream();
+    }
+  }
+
+  void enqueueWebAudioPcmChunk(Uint8List pcmBytes, double playbackRate) {
+    if (kIsWeb) {
+      _webRecorder.enqueuePcmChunk(pcmBytes, sampleRate: 24000, playbackRate: playbackRate);
+    }
+  }
+
+  void finishWebAudioStream({
+    required String textForRepeat,
+    required AppLang lang,
+    required VoidCallback onComplete,
+  }) {
+    _lastSpokenText = textForRepeat;
+    _lastSpokenLang = lang;
+    if (kIsWeb) {
+      _webRecorder.finishPcmStream(onAllEnded: () {
+        _isSpeaking = false;
+        onComplete();
+      });
+    } else {
+      _isSpeaking = false;
+      onComplete();
+    }
+  }
+
   Future<RecordedAudioClip?> stopWebRecording() async {
     _isListening = false;
     if (_usingWebRecorder) {
