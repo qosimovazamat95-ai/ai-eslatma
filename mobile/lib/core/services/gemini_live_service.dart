@@ -114,7 +114,6 @@ class GeminiLiveService {
             'model': 'models/gemini-3.8-live',
             'generationConfig': {
               'responseModalities': ['AUDIO'],
-              'thinkingConfig': {'thinkingBudget': 0},
               'speechConfig': {
                 'voiceConfig': {
                   'prebuiltVoiceConfig': {'voiceName': voiceName},
