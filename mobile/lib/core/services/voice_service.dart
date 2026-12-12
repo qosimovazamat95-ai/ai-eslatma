@@ -131,7 +131,7 @@ class VoiceService {
   Future<String?> _transcribeClipWithGemini(RecordedAudioClip clip, String apiKey, AppLang lang) async {
     try {
       final uri = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey',
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=$apiKey',
       );
       final resp = await http
           .post(
@@ -157,7 +157,7 @@ class VoiceService {
               ],
             }),
           )
-          .timeout(const Duration(seconds: 20));
+          .timeout(const Duration(seconds: 10));
       if (resp.statusCode != 200) return null;
       final data = jsonDecode(resp.body) as Map<String, dynamic>;
       final parts = data['candidates']?.firstOrNull?['content']?['parts'] as List?;

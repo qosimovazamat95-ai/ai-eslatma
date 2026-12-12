@@ -43,14 +43,16 @@ class WebAudioRecorder {
 
       _recorder!.onstop = ((web.Event _) async {
         try {
-          final actualMime = _recorder?.mimeType ?? (_mimeType.isNotEmpty ? _mimeType : 'audio/mp4');
+          await Future<void>.delayed(const Duration(milliseconds: 60));
+          final rawMime = (_recorder?.mimeType ?? _mimeType).trim();
+          final cleanMime = rawMime.isEmpty ? 'audio/mp4' : rawMime.split(';').first.trim();
           final jsParts = _chunks.map((b) => b as JSAny).toList().toJS;
-          final blob = web.Blob(jsParts, web.BlobPropertyBag(type: actualMime));
+          final blob = web.Blob(jsParts, web.BlobPropertyBag(type: cleanMime));
           final buf = await blob.arrayBuffer().toDart;
           final bytes = buf.toDart.asUint8List();
           _cleanupStream();
           if (_stopCompleter != null && !_stopCompleter!.isCompleted) {
-            _stopCompleter!.complete(bytes.isEmpty ? null : RecordedAudioClip(bytes, actualMime.split(';').first));
+            _stopCompleter!.complete(bytes.isEmpty ? null : RecordedAudioClip(bytes, cleanMime));
           }
         } catch (_) {
           _cleanupStream();
@@ -60,7 +62,7 @@ class WebAudioRecorder {
         }
       }).toJS;
 
-      _recorder!.start();
+      _recorder!.start(250);
       return true;
     } catch (_) {
       _cleanupStream();

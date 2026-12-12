@@ -546,11 +546,11 @@ class AppController extends StateNotifier<AppState> {
                 }
               ],
               'generationConfig': {
-                'thinkingConfig': {'thinkingBudget': 512},
+                'thinkingConfig': {'thinkingBudget': 0},
               },
             }),
           )
-          .timeout(const Duration(seconds: 30));
+          .timeout(const Duration(seconds: 12));
 
       if (resp.statusCode != 200) return null;
       final data = jsonDecode(resp.body) as Map<String, dynamic>;
