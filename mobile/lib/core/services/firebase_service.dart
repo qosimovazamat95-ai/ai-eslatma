@@ -121,7 +121,7 @@ class FirebaseService {
       final res = await callable.call({
         'text': text,
         'lang': lang.name,
-        'voiceName': voiceStyle == 'male' ? 'Charon' : 'Aoede',
+        'voiceName': voiceStyle == 'male' ? 'Orus' : 'Aoede',
       });
       final map = Map<String, dynamic>.from(res.data as Map);
       if (map['fallbackToDeviceTts'] == true || map['audioBase64'] == null) {

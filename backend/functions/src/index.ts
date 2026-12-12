@@ -143,7 +143,7 @@ export const synthesizeSpeech = onCall(
       throw new HttpsError("unauthenticated", "Authentication required.");
     }
     const text = String(req.data?.text || "").trim();
-    const voiceName = String(req.data?.voiceName || "Aoede");
+    const voiceName = String(req.data?.voiceName || "Orus");
     if (!text) throw new HttpsError("invalid-argument", "Text is required.");
 
     const key = geminiApiKey.value();
@@ -152,7 +152,7 @@ export const synthesizeSpeech = onCall(
     try {
       const ai = new GoogleGenAI({ apiKey: key });
       const resp = await ai.models.generateContent({
-        model: "gemini-2.5-flash-preview-tts",
+        model: "gemini-3.8-flash-tts",
         contents: [{ role: "user", parts: [{ text }] }],
         config: {
           responseModalities: ["AUDIO"],

@@ -194,10 +194,10 @@ class VoiceService {
     required String voiceStyle,
   }) async {
     try {
-      final voiceName = voiceStyle == 'male' ? 'Charon' : 'Aoede';
+      final voiceName = voiceStyle == 'male' ? 'Orus' : 'Aoede';
 
       final uri = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=$apiKey',
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent?key=$apiKey',
       );
       final resp = await http
           .post(
@@ -224,7 +224,42 @@ class VoiceService {
           )
           .timeout(const Duration(seconds: 15));
 
-      if (resp.statusCode != 200) return null;
+      if (resp.statusCode != 200) {
+        final fallbackUri = Uri.parse(
+          'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=$apiKey',
+        );
+        final fbResp = await http
+            .post(
+              fallbackUri,
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode({
+                'contents': [
+                  {
+                    'role': 'user',
+                    'parts': [
+                      {'text': text}
+                    ],
+                  }
+                ],
+                'generationConfig': {
+                  'responseModalities': ['AUDIO'],
+                  'speechConfig': {
+                    'voiceConfig': {
+                      'prebuiltVoiceConfig': {'voiceName': voiceName},
+                    },
+                  },
+                },
+              }),
+            )
+            .timeout(const Duration(seconds: 20));
+        if (fbResp.statusCode != 200) return null;
+        final fbData = jsonDecode(fbResp.body) as Map<String, dynamic>;
+        final fbParts = fbData['candidates']?.firstOrNull?['content']?['parts'] as List?;
+        final fbInline = fbParts?.firstOrNull?['inlineData'] as Map<String, dynamic>?;
+        final fbB64 = fbInline?['data'] as String?;
+        if (fbB64 == null || fbB64.isEmpty) return null;
+        return CloudVoiceAudio(fbB64, (fbInline?['mimeType'] ?? 'audio/L16;codec=pcm;rate=24000').toString());
+      }
       final data = jsonDecode(resp.body) as Map<String, dynamic>;
       final candidates = data['candidates'] as List?;
       final parts = candidates?.firstOrNull?['content']?['parts'] as List?;
@@ -322,8 +357,8 @@ class VoiceService {
       }
     }
 
-    // 2) Gemini Neural TTS (via Firebase Cloud Function OR direct user Gemini API key)
-    if (settings.preferNeuralVoice) {
+    // 2) Gemini 3.8 Neural TTS (via Firebase Cloud Function OR direct user Gemini API key)
+    if (settings.preferNeuralVoice || settings.geminiApiKey.trim().isNotEmpty) {
       CloudVoiceAudio? cloudAudio;
       if (_firebase.isCloudEnabled) {
         cloudAudio = await _firebase.synthesizeSpeech(

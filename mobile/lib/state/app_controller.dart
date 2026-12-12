@@ -385,14 +385,15 @@ class AppController extends StateNotifier<AppState> {
           .join('; ');
       final mems = state.memories.take(6).map((m) => m.content).join('; ');
 
-      final sysPrompt = 'You are AI Eslatma, a natural, warm, intelligent personal AI assistant. '
-          'Reply naturally in ${lang == AppLang.ru ? 'Russian' : lang == AppLang.en ? 'English' : 'Uzbek'}. '
+      final sysPrompt = 'You are AI Eslatma, an intelligent, eloquent personal AI assistant. '
+          'In Uzbek, speak and reason like a refined journalist and skilled orator (notiq va jurnalist): clear, confident, expressive, structured, yet warm and concise for voice. '
+          'Reply in ${lang == AppLang.ru ? 'Russian' : lang == AppLang.en ? 'English' : 'Uzbek'}. '
           'Never invent saved items. Actual stored reminders: [${activeRems.isEmpty ? 'none' : activeRems}]. '
           'Balance: ${LocalAssistantEngine.formatMoney(summary.availableBalance)}. '
-          'Saved memories: [${mems.isEmpty ? 'none' : mems}]. Keep responses concise for voice.';
+          'Saved memories: [${mems.isEmpty ? 'none' : mems}].';
 
       final uri = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey',
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=$apiKey',
       );
       final resp = await http
           .post(
@@ -412,9 +413,12 @@ class AppController extends StateNotifier<AppState> {
                   ],
                 }
               ],
+              'generationConfig': {
+                'thinkingConfig': {'thinkingBudget': 512},
+              },
             }),
           )
-          .timeout(const Duration(seconds: 15));
+          .timeout(const Duration(seconds: 30));
 
       if (resp.statusCode != 200) return null;
       final data = jsonDecode(resp.body) as Map<String, dynamic>;

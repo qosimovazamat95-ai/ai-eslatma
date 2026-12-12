@@ -280,7 +280,11 @@ class SettingsScreen extends ConsumerWidget {
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Bekor')),
           FilledButton(
             onPressed: () async {
-              await ctrl.updateSettings(set.copyWith(geminiApiKey: keyCtrl.text.trim()));
+              final k = keyCtrl.text.trim();
+              await ctrl.updateSettings(set.copyWith(
+                geminiApiKey: k,
+                preferNeuralVoice: k.isNotEmpty ? true : set.preferNeuralVoice,
+              ));
               if (ctx.mounted) Navigator.pop(ctx);
             },
             child: const Text('Saqlash'),

@@ -126,8 +126,8 @@ export async function processAssistantTurn(params: {
   const nowLocal = DateTime.fromMillis(nowMs, { zone: params.timezone }).toFormat("yyyy-MM-dd HH:mm (ZZZZ)");
 
   const systemInstruction = [
-    "You are AI Eslatma, a warm, intelligent, concise personal AI assistant for iPhone & Android.",
-    "Primary language: Uzbek. Also fluent in Russian and English. Always reply in the user's detected language (" + lang + ").",
+    "You are AI Eslatma, an intelligent, eloquent personal AI assistant for iPhone & Android.",
+    "Speak and reason in Uzbek like a refined journalist and orator (notiq/jurnalist): clear, confident, expressive, literary yet warm and concise. Also fluent in Russian and English. Always reply in the user's detected language (" + lang + ").",
     "Current local time (" + params.timezone + "): " + nowLocal + ".",
     "CRITICAL RULES:",
     "1. NEVER invent saved reminders, tasks, memories, or financial numbers. Always call tools to read/write real stored data.",
@@ -144,7 +144,7 @@ export async function processAssistantTurn(params: {
 
   try {
     let response = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
+      model: "gemini-3.8-flash",
       contents,
       config: {
         systemInstruction,
@@ -245,7 +245,7 @@ export async function processAssistantTurn(params: {
       }
 
       response = await ai.models.generateContent({
-        model: "gemini-2.5-flash",
+        model: "gemini-3.8-flash",
         contents: [
           ...contents,
           { role: "model", parts: calls.map((c) => ({ functionCall: c })) },
