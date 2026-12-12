@@ -271,13 +271,63 @@ class AppController extends StateNotifier<AppState> {
     if (state.isListening) {
       if (voice.isUsingWebRecorder) {
         state = state.copyWith(isListening: false, isThinking: true, partialTranscript: '');
-        final transcribed = await voice.stopListeningAndTranscribe(
-          geminiApiKey: state.settings.geminiApiKey,
-          lang: state.settings.primaryLang,
+        final clip = await voice.stopWebRecording();
+        final apiKey = state.settings.geminiApiKey.trim();
+        if (clip == null || apiKey.isEmpty) {
+          state = state.copyWith(isThinking: false);
+          return;
+        }
+        final lang = state.settings.primaryLang;
+        final liveResult = await _callGeminiLiveAudioTurn(
+          apiKey: apiKey,
+          pcm16kBytes: clip.bytes,
+          lang: lang,
         );
         state = state.copyWith(isThinking: false);
-        if (transcribed != null && transcribed.trim().isNotEmpty) {
-          await sendUserMessage(transcribed.trim(), speakResponse: true);
+        if (liveResult != null) {
+          final spokenUser = (liveResult.userTranscript ?? '').trim();
+          final msgLang = spokenUser.isNotEmpty
+              ? LocalAssistantEngine.detectLanguage(spokenUser, fallback: lang)
+              : lang;
+          final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+          _appendMessage(ChatMessageModel(
+            id: _uuid.v4(),
+            role: 'user',
+            text: spokenUser.isNotEmpty ? spokenUser : (lang == AppLang.ru ? '🎙️ Голосовое сообщение' : lang == AppLang.en ? '🎙️ Voice message' : '🎙️ Ovozli xabar'),
+            lang: msgLang,
+            createdAtMs: now,
+          ));
+          if (spokenUser.isNotEmpty) {
+            await _handleLocally(spokenUser, msgLang, conversationalFallback: false);
+          }
+          final replyText = liveResult.text.trim();
+          if (replyText.isNotEmpty) {
+            _appendMessage(ChatMessageModel(
+              id: _uuid.v4(),
+              role: 'assistant',
+              text: replyText,
+              lang: msgLang,
+              createdAtMs: DateTime.now().toUtc().millisecondsSinceEpoch,
+            ));
+          }
+          await _saveLocal();
+          if (liveResult.wavAudio != null && liveResult.wavAudio!.isNotEmpty) {
+            await voice.playWavBytes(
+              wavBytes: liveResult.wavAudio!,
+              textForRepeat: replyText,
+              lang: msgLang,
+              settings: state.settings,
+              onStart: () => state = state.copyWith(isSpeaking: true),
+              onComplete: () {
+                state = state.copyWith(isSpeaking: false);
+                if (state.settings.continuousListening && !state.isListening) {
+                  toggleListening();
+                }
+              },
+            );
+          } else if (replyText.isNotEmpty) {
+            await speakText(replyText, msgLang);
+          }
         }
         return;
       }
@@ -343,6 +393,7 @@ class AppController extends StateNotifier<AppState> {
   Future<void> sendUserMessage(String rawText, {bool speakResponse = true}) async {
     final text = rawText.trim();
     if (text.isEmpty) return;
+    voice.unlockWebAudio();
 
     final msgLang = LocalAssistantEngine.detectLanguage(text, fallback: state.settings.primaryLang);
     final now = DateTime.now().toUtc().millisecondsSinceEpoch;
@@ -474,11 +525,7 @@ class AppController extends StateNotifier<AppState> {
     state = state.copyWith(sessions: sessions);
   }
 
-  Future<GeminiLiveTurnResult?> _callGeminiLiveTurn({
-    required String apiKey,
-    required String userText,
-    required AppLang lang,
-  }) async {
+  String _buildLiveSystemPrompt(AppLang lang) {
     final summary = LocalAssistantEngine.computeSummary(state.financeRecords);
     final activeRems = state.reminders
         .where((r) => r.status != ReminderStatus.completed)
@@ -487,17 +534,37 @@ class AppController extends StateNotifier<AppState> {
         .join('; ');
     final mems = state.memories.take(6).map((m) => m.content).join('; ');
 
-    final sysPrompt = 'You are AI Eslatma, an intelligent, eloquent personal AI assistant. '
+    return 'You are AI Eslatma, an intelligent, eloquent personal AI assistant. '
         'Speak and reason in Uzbek like a seasoned journalist and charismatic orator (notiq va jurnalist): clear, confident, rich literary Uzbek, expressive, yet concise and warm. '
         'Always reply in ${lang == AppLang.ru ? 'Russian' : lang == AppLang.en ? 'English' : 'Uzbek'}. '
         'Never invent saved items. Actual stored reminders: [${activeRems.isEmpty ? 'none' : activeRems}]. '
         'Balance: ${LocalAssistantEngine.formatMoney(summary.availableBalance)}. '
         'Saved memories: [${mems.isEmpty ? 'none' : mems}].';
+  }
 
+  Future<GeminiLiveTurnResult?> _callGeminiLiveAudioTurn({
+    required String apiKey,
+    required Uint8List pcm16kBytes,
+    required AppLang lang,
+  }) async {
+    return GeminiLiveService.runLiveAudioTurn(
+      apiKey: apiKey,
+      pcm16kBytes: pcm16kBytes,
+      systemContext: _buildLiveSystemPrompt(lang),
+      lang: lang,
+      voiceStyle: state.settings.voiceStyle,
+    );
+  }
+
+  Future<GeminiLiveTurnResult?> _callGeminiLiveTurn({
+    required String apiKey,
+    required String userText,
+    required AppLang lang,
+  }) async {
     return GeminiLiveService.runLiveTurn(
       apiKey: apiKey,
       userText: userText,
-      systemContext: sysPrompt,
+      systemContext: _buildLiveSystemPrompt(lang),
       lang: lang,
       voiceStyle: state.settings.voiceStyle,
     );

@@ -7,7 +7,12 @@ import '../models/app_models.dart';
 class GeminiLiveTurnResult {
   final String text;
   final Uint8List? wavAudio;
-  const GeminiLiveTurnResult({required this.text, this.wavAudio});
+  final String? userTranscript;
+  const GeminiLiveTurnResult({
+    required this.text,
+    this.wavAudio,
+    this.userTranscript,
+  });
 }
 
 class GeminiLiveService {
@@ -16,6 +21,44 @@ class GeminiLiveService {
     required String userText,
     required String systemContext,
     required AppLang lang,
+    required String voiceStyle,
+  }) {
+    return _runSocketTurn(
+      apiKey: apiKey,
+      parts: [
+        {'text': userText},
+      ],
+      systemContext: systemContext,
+      voiceStyle: voiceStyle,
+    );
+  }
+
+  static Future<GeminiLiveTurnResult?> runLiveAudioTurn({
+    required String apiKey,
+    required Uint8List pcm16kBytes,
+    required String systemContext,
+    required AppLang lang,
+    required String voiceStyle,
+  }) {
+    return _runSocketTurn(
+      apiKey: apiKey,
+      parts: [
+        {
+          'inlineData': {
+            'mimeType': 'audio/pcm;rate=16000',
+            'data': base64Encode(pcm16kBytes),
+          },
+        },
+      ],
+      systemContext: systemContext,
+      voiceStyle: voiceStyle,
+    );
+  }
+
+  static Future<GeminiLiveTurnResult?> _runSocketTurn({
+    required String apiKey,
+    required List<Map<String, dynamic>> parts,
+    required String systemContext,
     required String voiceStyle,
   }) async {
     WebSocketChannel? channel;
@@ -32,11 +75,13 @@ class GeminiLiveService {
       final voiceName = voiceStyle == 'male' ? 'Orus' : 'Aoede';
       final pcmChunks = <int>[];
       final textBuf = StringBuffer();
+      final inTextBuf = StringBuffer();
       bool setupSent = false;
 
       void finish() {
         if (completer.isCompleted) return;
         final txt = textBuf.toString().trim();
+        final inTxt = inTextBuf.toString().trim();
         Uint8List? wav;
         if (pcmChunks.isNotEmpty) {
           wav = _wrapPcmAsWav(Uint8List.fromList(pcmChunks), sampleRate: 24000);
@@ -44,7 +89,11 @@ class GeminiLiveService {
         if (txt.isEmpty && wav == null) {
           completer.complete(null);
         } else {
-          completer.complete(GeminiLiveTurnResult(text: txt, wavAudio: wav));
+          completer.complete(GeminiLiveTurnResult(
+            text: txt,
+            wavAudio: wav,
+            userTranscript: inTxt.isEmpty ? null : inTxt,
+          ));
         }
       }
 
@@ -67,9 +116,7 @@ class GeminiLiveService {
                   'turns': [
                     {
                       'role': 'user',
-                      'parts': [
-                        {'text': userText}
-                      ],
+                      'parts': parts,
                     }
                   ],
                   'turnComplete': true,
@@ -80,8 +127,8 @@ class GeminiLiveService {
             final sc = msg['serverContent'] as Map<String, dynamic>?;
             if (sc != null) {
               final modelTurn = sc['modelTurn'] as Map<String, dynamic>?;
-              final parts = (modelTurn?['parts'] as List?) ?? [];
-              for (final p in parts) {
+              final mParts = (modelTurn?['parts'] as List?) ?? [];
+              for (final p in mParts) {
                 if (p is! Map) continue;
                 if (p['text'] != null) {
                   textBuf.write(p['text'].toString());
@@ -90,6 +137,11 @@ class GeminiLiveService {
                 if (inline != null && inline['data'] != null) {
                   pcmChunks.addAll(base64Decode(inline['data'].toString()));
                 }
+              }
+
+              final inTr = sc['inputTranscription'] as Map?;
+              if (inTr != null && inTr['text'] != null) {
+                inTextBuf.write(inTr['text'].toString());
               }
 
               final outTr = sc['outputTranscription'] as Map?;
@@ -120,6 +172,7 @@ class GeminiLiveService {
                 },
               },
             },
+            'inputAudioTranscription': {},
             'outputAudioTranscription': {},
             'systemInstruction': {
               'parts': [

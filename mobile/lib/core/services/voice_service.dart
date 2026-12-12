@@ -111,6 +111,21 @@ class VoiceService {
     }
   }
 
+  void unlockWebAudio() {
+    if (kIsWeb) {
+      _webRecorder.unlockAudioPlayback();
+    }
+  }
+
+  Future<RecordedAudioClip?> stopWebRecording() async {
+    _isListening = false;
+    if (_usingWebRecorder) {
+      _usingWebRecorder = false;
+      return _webRecorder.stop();
+    }
+    return null;
+  }
+
   Future<String?> stopListeningAndTranscribe({
     required String geminiApiKey,
     required AppLang lang,
@@ -424,6 +439,17 @@ class VoiceService {
     _isSpeaking = true;
     onStart();
     try {
+      if (kIsWeb) {
+        final played = await _webRecorder.playWavBytes(
+          wavBytes,
+          playbackRate: settings.voiceSpeed,
+          onEnded: () {
+            _isSpeaking = false;
+            onComplete();
+          },
+        );
+        if (played) return;
+      }
       final sub = _player.onPlayerComplete.listen((_) {});
       sub.onData((_) {
         sub.cancel();
@@ -554,6 +580,9 @@ class VoiceService {
 
   Future<void> stopSpeaking() async {
     _isSpeaking = false;
+    if (kIsWeb) {
+      _webRecorder.stopPlayback();
+    }
     try {
       await _player.stop();
     } catch (_) {}
