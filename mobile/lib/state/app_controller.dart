@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
@@ -9,6 +10,7 @@ import '../core/models/app_models.dart';
 import '../core/nlp/local_assistant_engine.dart';
 import '../core/services/calendar_service.dart';
 import '../core/services/firebase_service.dart';
+import '../core/services/gemini_live_service.dart';
 import '../core/services/notification_service.dart';
 import '../core/services/siri_bridge_service.dart';
 import '../core/services/voice_service.dart';
@@ -284,6 +286,7 @@ class AppController extends StateNotifier<AppState> {
 
     String replyText = '';
     AppLang replyLang = msgLang;
+    Uint8List? preSynthesizedWav;
 
     // Try Cloud Gemini Backend first if configured
     if (state.cloudConnected) {
@@ -305,10 +308,21 @@ class AppController extends StateNotifier<AppState> {
       }
     }
 
-    // Try Direct Gemini Online Mode if user entered a Gemini API Key in Settings
+    // Try Gemini 3.8 Live (models/gemini-3.8-live) when API Key is entered
     if (replyText.isEmpty && state.settings.geminiApiKey.trim().isNotEmpty) {
+      // Execute deterministic local reminder/finance/memory action silently so DB stays accurate
       final localActionRes = await _handleLocally(text, msgLang, conversationalFallback: false);
-      if (localActionRes.isNotEmpty) {
+      final liveRes = await _callGeminiLiveTurn(
+        apiKey: state.settings.geminiApiKey.trim(),
+        userText: localActionRes.isNotEmpty
+            ? '$text\n[System note: action already saved in database: $localActionRes. Confirm this naturally to the user.]'
+            : text,
+        lang: msgLang,
+      );
+      if (liveRes != null && liveRes.text.isNotEmpty) {
+        replyText = liveRes.text;
+        preSynthesizedWav = liveRes.wavAudio;
+      } else if (localActionRes.isNotEmpty) {
         replyText = localActionRes;
       } else {
         final geminiReply = await _callDirectGeminiChat(
@@ -340,7 +354,23 @@ class AppController extends StateNotifier<AppState> {
     await _saveLocal();
 
     if (speakResponse) {
-      await speakText(replyText, replyLang);
+      if (preSynthesizedWav != null) {
+        await voice.playWavBytes(
+          wavBytes: preSynthesizedWav,
+          textForRepeat: replyText,
+          lang: replyLang,
+          settings: state.settings,
+          onStart: () => state = state.copyWith(isSpeaking: true),
+          onComplete: () {
+            state = state.copyWith(isSpeaking: false);
+            if (state.settings.continuousListening && !state.isListening) {
+              toggleListening();
+            }
+          },
+        );
+      } else {
+        await speakText(replyText, replyLang);
+      }
     }
   }
 
@@ -369,6 +399,35 @@ class AppController extends StateNotifier<AppState> {
       );
     }
     state = state.copyWith(sessions: sessions);
+  }
+
+  Future<GeminiLiveTurnResult?> _callGeminiLiveTurn({
+    required String apiKey,
+    required String userText,
+    required AppLang lang,
+  }) async {
+    final summary = LocalAssistantEngine.computeSummary(state.financeRecords);
+    final activeRems = state.reminders
+        .where((r) => r.status != ReminderStatus.completed)
+        .take(8)
+        .map((r) => '${r.title} (${DateFormat('dd.MM HH:mm').format(DateTime.fromMillisecondsSinceEpoch(r.dueAtUtcMs, isUtc: true).toLocal())})')
+        .join('; ');
+    final mems = state.memories.take(6).map((m) => m.content).join('; ');
+
+    final sysPrompt = 'You are AI Eslatma, an intelligent, eloquent personal AI assistant. '
+        'Speak and reason in Uzbek like a seasoned journalist and charismatic orator (notiq va jurnalist): clear, confident, rich literary Uzbek, expressive, yet concise and warm. '
+        'Always reply in ${lang == AppLang.ru ? 'Russian' : lang == AppLang.en ? 'English' : 'Uzbek'}. '
+        'Never invent saved items. Actual stored reminders: [${activeRems.isEmpty ? 'none' : activeRems}]. '
+        'Balance: ${LocalAssistantEngine.formatMoney(summary.availableBalance)}. '
+        'Saved memories: [${mems.isEmpty ? 'none' : mems}].';
+
+    return GeminiLiveService.runLiveTurn(
+      apiKey: apiKey,
+      userText: userText,
+      systemContext: sysPrompt,
+      lang: lang,
+      voiceStyle: state.settings.voiceStyle,
+    );
   }
 
   Future<String?> _callDirectGeminiChat({

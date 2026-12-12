@@ -314,6 +314,38 @@ class VoiceService {
     } catch (_) {}
   }
 
+  Future<void> playWavBytes({
+    required Uint8List wavBytes,
+    required String textForRepeat,
+    required AppLang lang,
+    required UserSettingsModel settings,
+    required VoidCallback onStart,
+    required VoidCallback onComplete,
+  }) async {
+    if (settings.muted) {
+      onComplete();
+      return;
+    }
+    await stopSpeaking();
+    _lastSpokenText = textForRepeat;
+    _lastSpokenLang = lang;
+    _isSpeaking = true;
+    onStart();
+    try {
+      final sub = _player.onPlayerComplete.listen((_) {});
+      sub.onData((_) {
+        sub.cancel();
+        _isSpeaking = false;
+        onComplete();
+      });
+      await _player.setPlaybackRate(settings.voiceSpeed);
+      await _player.play(BytesSource(wavBytes, mimeType: 'audio/wav'));
+    } catch (_) {
+      _isSpeaking = false;
+      onComplete();
+    }
+  }
+
   Future<void> speak({
     required String text,
     required AppLang lang,
