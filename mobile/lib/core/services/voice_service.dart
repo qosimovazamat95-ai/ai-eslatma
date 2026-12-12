@@ -145,6 +145,48 @@ class VoiceService {
     return wav;
   }
 
+  Future<CloudVoiceAudio?> _callAzureSardorTts({
+    required String key,
+    required String region,
+    required String text,
+    required AppLang lang,
+    required String voiceStyle,
+  }) async {
+    try {
+      final voiceName = lang == AppLang.ru
+          ? (voiceStyle == 'male' ? 'ru-RU-DmitryNeural' : 'ru-RU-SvetlanaNeural')
+          : lang == AppLang.en
+              ? (voiceStyle == 'male' ? 'en-US-AndrewNeural' : 'en-US-AriaNeural')
+              : (voiceStyle == 'male' ? 'uz-UZ-SardorNeural' : 'uz-UZ-MadinaNeural');
+      final xmlLang = lang == AppLang.ru ? 'ru-RU' : lang == AppLang.en ? 'en-US' : 'uz-UZ';
+      final escaped = text
+          .replaceAll('&', '&amp;')
+          .replaceAll('<', '&lt;')
+          .replaceAll('>', '&gt;');
+      final ssml =
+          "<speak version='1.0' xml:lang='$xmlLang'><voice xml:lang='$xmlLang' name='$voiceName'>$escaped</voice></speak>";
+
+      final reg = region.trim().isEmpty ? 'eastus' : region.trim();
+      final uri = Uri.parse('https://$reg.tts.speech.microsoft.com/cognitiveservices/v1');
+      final resp = await http
+          .post(
+            uri,
+            headers: {
+              'Ocp-Apim-Subscription-Key': key.trim(),
+              'Content-Type': 'application/ssml+xml',
+              'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3',
+            },
+            body: ssml,
+          )
+          .timeout(const Duration(seconds: 12));
+
+      if (resp.statusCode != 200 || resp.bodyBytes.isEmpty) return null;
+      return CloudVoiceAudio(base64Encode(resp.bodyBytes), 'audio/mpeg');
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<CloudVoiceAudio?> _callDirectGeminiTts({
     required String apiKey,
     required String text,
@@ -255,7 +297,32 @@ class VoiceService {
     _isSpeaking = true;
     onStart();
 
-    // 1) Gemini Neural TTS (via Firebase Cloud Function OR direct user Gemini API key)
+    // 1) Official Azure Sardor/Madina Neural TTS (works identically on iPhone, Android & Chrome!)
+    if (settings.azureSpeechKey.trim().isNotEmpty) {
+      final azureAudio = await _callAzureSardorTts(
+        key: settings.azureSpeechKey,
+        region: settings.azureSpeechRegion,
+        text: text,
+        lang: lang,
+        voiceStyle: settings.voiceStyle,
+      );
+      if (azureAudio != null) {
+        try {
+          final mp3Bytes = base64Decode(azureAudio.base64Audio);
+          final sub = _player.onPlayerComplete.listen((_) {});
+          sub.onData((_) {
+            sub.cancel();
+            _isSpeaking = false;
+            onComplete();
+          });
+          await _player.setPlaybackRate(settings.voiceSpeed);
+          await _player.play(BytesSource(mp3Bytes, mimeType: 'audio/mpeg'));
+          return;
+        } catch (_) {}
+      }
+    }
+
+    // 2) Gemini Neural TTS (via Firebase Cloud Function OR direct user Gemini API key)
     if (settings.preferNeuralVoice) {
       CloudVoiceAudio? cloudAudio;
       if (_firebase.isCloudEnabled) {

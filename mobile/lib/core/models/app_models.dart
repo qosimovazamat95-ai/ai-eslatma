@@ -323,6 +323,8 @@ class UserSettingsModel {
   final int briefingMinute;
   final String timezone;
   final String geminiApiKey;
+  final String azureSpeechKey;
+  final String azureSpeechRegion;
 
   const UserSettingsModel({
     this.primaryLang = AppLang.uz,
@@ -336,6 +338,8 @@ class UserSettingsModel {
     this.briefingMinute = 0,
     this.timezone = 'Asia/Tashkent',
     this.geminiApiKey = '',
+    this.azureSpeechKey = '',
+    this.azureSpeechRegion = 'eastus',
   });
 
   UserSettingsModel copyWith({
@@ -350,6 +354,8 @@ class UserSettingsModel {
     int? briefingMinute,
     String? timezone,
     String? geminiApiKey,
+    String? azureSpeechKey,
+    String? azureSpeechRegion,
   }) {
     return UserSettingsModel(
       primaryLang: primaryLang ?? this.primaryLang,
@@ -363,6 +369,8 @@ class UserSettingsModel {
       briefingMinute: briefingMinute ?? this.briefingMinute,
       timezone: timezone ?? this.timezone,
       geminiApiKey: geminiApiKey ?? this.geminiApiKey,
+      azureSpeechKey: azureSpeechKey ?? this.azureSpeechKey,
+      azureSpeechRegion: azureSpeechRegion ?? this.azureSpeechRegion,
     );
   }
 
@@ -378,6 +386,8 @@ class UserSettingsModel {
         'briefingMinute': briefingMinute,
         'timezone': timezone,
         'geminiApiKey': geminiApiKey,
+        'azureSpeechKey': azureSpeechKey,
+        'azureSpeechRegion': azureSpeechRegion,
       };
 
   factory UserSettingsModel.fromJson(Map<String, dynamic> json) {
@@ -393,6 +403,8 @@ class UserSettingsModel {
       briefingMinute: (json['briefingMinute'] as num?)?.toInt() ?? 0,
       timezone: (json['timezone'] ?? 'Asia/Tashkent').toString(),
       geminiApiKey: (json['geminiApiKey'] ?? '').toString(),
+      azureSpeechKey: (json['azureSpeechKey'] ?? '').toString(),
+      azureSpeechRegion: (json['azureSpeechRegion'] ?? 'eastus').toString(),
     );
   }
 }

@@ -96,16 +96,25 @@ class SettingsScreen extends ConsumerWidget {
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: FilledButton.tonalIcon(
-                        icon: const Icon(Icons.record_voice_over_rounded, size: 18),
-                        label: const Text('Ovozni sinash'),
-                        onPressed: () => ctrl.speakText(
-                          "Assalomu alaykum! Men AI Eslatma yordamchingizman. Bugungi vazifalaringizni eslatib turaman.",
-                          AppLang.uz,
-                        ),
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.record_voice_over_outlined, size: 18),
+                        label: Text(set.azureSpeechKey.isEmpty ? 'Sardor kaliti' : 'Sardor ✓'),
+                        onPressed: () => _openAzureKeyDialog(context, ctrl, set),
                       ),
                     ),
                   ],
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.tonalIcon(
+                    icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                    label: const Text('Ovozni sinash'),
+                    onPressed: () => ctrl.speakText(
+                      "Assalomu alaykum! Men AI Eslatma yordamchingizman. Bugungi vazifalaringizni eslatib turaman.",
+                      AppLang.uz,
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -197,6 +206,51 @@ class SettingsScreen extends ConsumerWidget {
           ),
         ),
       ],
+    );
+  }
+
+  Future<void> _openAzureKeyDialog(BuildContext context, AppController ctrl, UserSettingsModel set) async {
+    final keyCtrl = TextEditingController(text: set.azureSpeechKey);
+    final regCtrl = TextEditingController(text: set.azureSpeechRegion);
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Azure Sardor Neural (iPhone & Chrome)'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Google Chrome va iPhone’da ham aynan uz-UZ-SardorNeural ovozini ishlatish uchun Microsoft Azure Speech bepul kalitini (oyiga 500 000 belgi bepul) kiriting:',
+              style: TextStyle(fontSize: 12.5, color: Colors.grey),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: keyCtrl,
+              obscureText: true,
+              decoration: const InputDecoration(labelText: 'Azure Speech Key'),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: regCtrl,
+              decoration: const InputDecoration(labelText: 'Region (masalan: eastus)'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Bekor')),
+          FilledButton(
+            onPressed: () async {
+              await ctrl.updateSettings(set.copyWith(
+                azureSpeechKey: keyCtrl.text.trim(),
+                azureSpeechRegion: regCtrl.text.trim().isEmpty ? 'eastus' : regCtrl.text.trim(),
+              ));
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: const Text('Saqlash'),
+          ),
+        ],
+      ),
     );
   }
 
